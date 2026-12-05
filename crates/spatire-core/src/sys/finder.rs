@@ -106,17 +106,18 @@ fn quote(s: &str) -> String {
     format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
-/// Opens a new Finder window on `path` with the given bounds.
-pub fn open_window(path: &str, bounds: [f64; 4]) -> Result<(), String> {
-    let [l, t, r, b] = bounds.map(|v| v.round() as i64);
+/// Opens a new Finder window on `path` and returns its CGWindowID. The window appears on the
+/// desktop on screen (measured on macOS 27.2.1, also when Finder's other windows are elsewhere),
+/// and Finder comes to the front.
+pub fn open_window(path: &str) -> Result<u32, String> {
     let source = format!(
-        r#"tell application "Finder"
-    set w to make new Finder window to (POSIX file {} as alias)
-    set bounds of w to {{{l}, {t}, {r}, {b}}}
-end tell"#,
+        r#"tell application "Finder" to return id of (make new Finder window to (POSIX file {} as alias))"#,
         quote(path)
     );
-    run(&source).map(|_| ())
+    let id = run(&source)?.ok_or("Finder returned no window")?;
+    id.trim()
+        .parse()
+        .map_err(|_| format!("Finder returned {id:?} instead of a window id"))
 }
 
 #[cfg(test)]

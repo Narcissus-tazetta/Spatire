@@ -8,11 +8,11 @@ Spatire is a small menu bar app for macOS that saves every desktop (Space) and t
 
 - The number and order of desktops on each display, empty ones included. Missing desktops are added; existing desktops are never removed.
 - Which desktop each window is on, and its position, size and minimized state.
-- Finder windows are restored like any other window. The folder each one shows is recorded in the layout, but a closed Finder window is not reopened.
+- Finder windows, including the folder each one shows. A closed Finder window is opened again on its folder (Settings → Reopen Closed Finder Windows, on by default); a folder that no longer exists is reported. A Finder window showing another folder is left alone. Only the front tab of a window is recorded.
 
 Spatire does not open or quit apps. A window whose app is not running is reported, not recreated.
 
-A saved window is recognized by its title, or by its window id while the Mac has not restarted since the save (so a renamed window is still found). When an app has exactly one unrecognized window saved and one open, they are taken to be the same; with more, nothing is guessed and the saved windows are reported as not found. Several windows with the same title are paired by nearest position.
+A saved window is recognized by its title, or by its window id while the Mac has not restarted since the save (so a renamed window is still found). When an app has exactly one unrecognized window saved and one open, they are taken to be the same; with more, nothing is guessed and the saved windows are reported as not found. Several windows with the same title are paired by nearest position. A Finder window is only ever paired with a window showing the same folder.
 
 ## How it works
 

@@ -84,12 +84,31 @@ pub fn map_spaces(saved: &[SpaceSnapshot], live: &[LiveSpace]) -> SpaceMapping {
     }
 }
 
+/// The folder a live window shows, as far as Finder could tell.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LiveFolder {
+    /// Not a Finder window, or Finder could not be asked.
+    Unknown,
+    /// None for places without a folder (Recents, AirDrop, …).
+    Known(Option<String>),
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct LiveWindow {
     pub window_id: u32,
     pub bundle_id: String,
     pub title: Option<String>,
     pub frame: Rect,
+    pub folder: LiveFolder,
+}
+
+/// A Finder window saved on a folder is only ever the window showing that folder: one showing
+/// another folder is someone's current work and is left alone, and the saved one is reopened.
+fn same_folder(saved: &WindowSnapshot, live: &LiveWindow) -> bool {
+    match (&saved.finder_path, &live.folder) {
+        (Some(path), LiveFolder::Known(shown)) => shown.as_deref() == Some(path.as_str()),
+        _ => true,
+    }
 }
 
 /// Pairs saved windows with live ones of the same app; each live window is used at most once.
@@ -102,6 +121,8 @@ pub struct LiveWindow {
 /// 4. the frame alone, only when exactly one saved and one live window of the app are left.
 ///    With more, a nearby frame says nothing about identity, and guessing would move a
 ///    different document; those windows stay unmatched and are reported.
+///
+/// Every rule also requires [`same_folder`].
 pub fn match_windows(
     saved: &[&WindowSnapshot],
     live: &[LiveWindow],
@@ -122,6 +143,7 @@ pub fn match_windows(
             for (l, live_window) in live.iter().enumerate() {
                 if !used[l]
                     && live_window.bundle_id == saved_window.bundle_id
+                    && same_folder(saved_window, live_window)
                     && pick(saved_window, live_window)
                 {
                     pairs.push((saved_window.frame.distance(&live_window.frame), s, l));
@@ -156,7 +178,9 @@ pub fn match_windows(
             .filter(|&&o| saved[o].bundle_id == *bundle)
             .count();
         let free_live: Vec<usize> = (0..live.len())
-            .filter(|&l| !used[l] && live[l].bundle_id == *bundle)
+            .filter(|&l| {
+                !used[l] && live[l].bundle_id == *bundle && same_folder(saved[s], &live[l])
+            })
             .collect();
         if same_app_saved == 1
             && let [l] = free_live[..]
@@ -215,6 +239,21 @@ mod tests {
             bundle_id: bundle.into(),
             title: title.map(Into::into),
             frame: rect(x),
+            folder: LiveFolder::Unknown,
+        }
+    }
+
+    fn saved_finder(id: u32, path: &str) -> WindowSnapshot {
+        WindowSnapshot {
+            finder_path: Some(path.into()),
+            ..saved_window("com.apple.finder", id, Some(path), 0.0)
+        }
+    }
+
+    fn live_finder(id: u32, folder: LiveFolder) -> LiveWindow {
+        LiveWindow {
+            folder,
+            ..live_window("com.apple.finder", id, Some("x"), 0.0)
         }
     }
 
@@ -432,6 +471,52 @@ mod tests {
         assert_eq!(
             match_windows(&saved.iter().collect::<Vec<_>>(), &live, true),
             vec![None]
+        );
+    }
+
+    #[test]
+    fn a_finder_window_pairs_only_with_the_same_folder() {
+        let saved = [saved_finder(1, "/a/")];
+        let shown = |p: &str| LiveFolder::Known(Some(p.into()));
+        // Same id and the lone window of the app, but another folder: left alone.
+        for same_boot in [true, false] {
+            assert_eq!(
+                match_windows(
+                    &saved.iter().collect::<Vec<_>>(),
+                    &[live_finder(1, shown("/b/"))],
+                    same_boot
+                ),
+                vec![None]
+            );
+        }
+        assert_eq!(
+            match_windows(
+                &saved.iter().collect::<Vec<_>>(),
+                &[live_finder(9, LiveFolder::Known(None))],
+                true
+            ),
+            vec![None]
+        );
+        assert_eq!(
+            match_windows(
+                &saved.iter().collect::<Vec<_>>(),
+                &[live_finder(9, shown("/b/")), live_finder(8, shown("/a/"))],
+                false
+            ),
+            vec![Some(1)]
+        );
+    }
+
+    #[test]
+    fn finder_windows_pair_as_before_when_folders_are_unknown() {
+        let saved = [saved_finder(1, "/a/")];
+        assert_eq!(
+            match_windows(
+                &saved.iter().collect::<Vec<_>>(),
+                &[live_finder(9, LiveFolder::Unknown)],
+                false
+            ),
+            vec![Some(0)]
         );
     }
 }

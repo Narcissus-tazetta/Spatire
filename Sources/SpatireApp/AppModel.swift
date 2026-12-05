@@ -20,15 +20,21 @@ final class AppModel {
     private(set) var savedLayout = SavedLayout.unknown
     private(set) var isTrusted: Bool
     private(set) var launchesAtLogin: Bool
+    var reopensFinderWindows: Bool {
+        didSet { UserDefaults.standard.set(reopensFinderWindows, forKey: Self.reopenFinderWindowsKey) }
+    }
 
     @ObservationIgnored private var trustWatch: Task<Void, Never>?
 
+    private static let reopenFinderWindowsKey = "reopenFinderWindows"
     private static let accessibilitySettings = URL(
         string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!
 
     init() {
         isTrusted = accessibilityTrusted()
         launchesAtLogin = LoginItem.isEnabled
+        reopensFinderWindows =
+            UserDefaults.standard.object(forKey: Self.reopenFinderWindowsKey) as? Bool ?? true
         if !isTrusted {
             watchTrust()
         }
@@ -74,10 +80,11 @@ final class AppModel {
     func restore() {
         guard activity == .idle else { return }
         activity = .restoring
+        let reopenFinderWindows = reopensFinderWindows
         Task {
             let result: Result<RestoreReport, any Error>
             do {
-                result = .success(try await Core.restore())
+                result = .success(try await Core.restore(reopenFinderWindows: reopenFinderWindows))
             } catch {
                 result = .failure(error)
             }

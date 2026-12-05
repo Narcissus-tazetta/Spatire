@@ -247,6 +247,41 @@ fn main() {
             }
             Err(e) => println!("error: {e}"),
         },
+        "finder-open" => {
+            // finder-open <path>: opens a Finder window and reports where and when it shows up.
+            let path = args.get(1).expect("finder-open <path>");
+            let visible = skylight::visible_spaces();
+            let started = std::time::Instant::now();
+            let id = spatire_core::sys::finder::open_window(path).expect("open failed");
+            println!(
+                "id={id} returned after {:?}, visible before={visible:?}",
+                started.elapsed()
+            );
+            let mut cg = None;
+            let mut in_ax = None;
+            while started.elapsed() < Duration::from_secs(3) && (cg.is_none() || in_ax.is_none()) {
+                let info = windows::all_window_info()
+                    .into_iter()
+                    .find(|w| w["kCGWindowNumber"].as_u64() == Some(u64::from(id)));
+                if cg.is_none() && info.is_some() {
+                    cg = Some(started.elapsed());
+                }
+                if in_ax.is_none()
+                    && let Some(pid) = info.and_then(|w| w["kCGWindowOwnerPID"].as_i64())
+                    && ax::windows(pid as i32)
+                        .iter()
+                        .any(|w| w.window_id == Some(id))
+                {
+                    in_ax = Some(started.elapsed());
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            println!(
+                "in window list after {cg:?}, in AX after {in_ax:?}, spaces={:?}, visible now={:?}",
+                skylight::spaces_for_window(id),
+                skylight::visible_spaces()
+            );
+        }
         "cursor" => {
             let event = objc2_core_graphics::CGEvent::new(None).expect("CGEventCreate");
             println!("{:?}", objc2_core_graphics::CGEvent::location(Some(&event)));
@@ -462,11 +497,14 @@ fn main() {
             }
             Err(e) => fail(e),
         },
-        "restore" => match api::restore_saved_layout(args.iter().any(|a| a == "--dry-run")) {
+        "restore" => match api::restore_saved_layout(
+            args.iter().any(|a| a == "--dry-run"),
+            !args.iter().any(|a| a == "--no-finder"),
+        ) {
             Ok(r) => {
                 println!(
-                    "created {} desktop(s), moved {} window(s), placed {} window(s)",
-                    r.created_desktops, r.moved_windows, r.placed_windows
+                    "created {} desktop(s), reopened {} Finder window(s), moved {} window(s), placed {} window(s)",
+                    r.created_desktops, r.reopened_windows, r.moved_windows, r.placed_windows
                 );
                 for step in r.planned {
                     println!("plan: {step}");
@@ -479,7 +517,7 @@ fn main() {
         },
         _ => {
             eprintln!(
-                "usage: spatire <save|saved|restore [--dry-run]|private|spaces|windows [--all]|...>"
+                "usage: spatire <save|saved|restore [--dry-run] [--no-finder]|private|spaces|windows [--all]|...>"
             );
             std::process::exit(2);
         }

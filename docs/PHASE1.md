@@ -25,6 +25,7 @@ Every probe is a subcommand of the `spatire` CLI (`crates/spatire-cli`). The imp
 | Remove a desktop | Mission Control's `AXRemoveDesktop` action | Present; not exercised. |
 | Finder window folder and bounds | Accessibility | Not available (`AXDocument` has no value; the title-bar proxy has no URL). |
 | | Apple Events (`NSAppleScript`) | Works, including Finder windows on other Spaces. Finder's `id` of a window equals its CGWindowID. |
+| Open a Finder window on a folder | `make new Finder window to (POSIX file … as alias)` | **Works.** The window opens on the desktop on screen, also when Finder's other windows are on other desktops (4 of 4 tries from desktops 1–4). |
 
 ## What the working methods need
 
@@ -73,6 +74,12 @@ through the system-wide element's messaging timeout.
 **Finder.** Inside `tell application "Finder"`, `tab` resolves to Finder's tab class. Properties
 read through `repeat with w in (every Finder window)` fail with -1731. The script therefore
 addresses windows by index and binds separators outside the tell block.
+
+**Opening a Finder window.** `make new Finder window` returns the new window's `id` (its
+CGWindowID) after about 0.23 s. The window server lists it about 0.25 s after the call and
+accessibility about 0.3 s after. Finder comes to the front. The folder is reported as Finder
+resolves it: `/tmp/x` comes back as `/private/tmp/x/`. Measured with Finder's tab settings at
+their defaults; with "Prefer tabs when opening documents" set to Always it was not measured.
 
 ## Hypotheses measured and rejected
 

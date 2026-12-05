@@ -1,5 +1,6 @@
-//! Puts a saved layout back: adds missing desktops, carries windows to their saved desktop, then
-//! sets their frames. Never removes a desktop and never quits or opens an app.
+//! Puts a saved layout back: adds missing desktops, reopens closed Finder windows, carries
+//! windows to their saved desktop, then sets their frames. Never removes a desktop and never
+//! quits or launches an app.
 
 use std::thread::sleep;
 use std::time::{Duration, Instant};
@@ -9,10 +10,12 @@ use objc2_core_foundation::{CFRetained, CGPoint, CGSize};
 
 use crate::error::SpatireError;
 use crate::inventory::{self, LiveWindow};
-use crate::matching::{self, LiveSpace};
+use crate::matching::{self, LiveFolder, LiveSpace};
 use crate::model::{Rect, Snapshot, SpaceKind, WindowSnapshot};
 use crate::sys::skylight::{self, DisplayEntry};
-use crate::sys::{ax, boot, mission_control, space_ops};
+use crate::sys::{ax, boot, finder, mission_control, space_ops, windows};
+
+const FINDER: &str = "com.apple.finder";
 
 /// Desktop shortcuts exist for desktops 1 to 16 only.
 const MAX_SHORTCUT_DESKTOP: usize = 16;
@@ -25,6 +28,7 @@ pub struct RestoreOutcome {
     pub created_desktops: u32,
     pub moved_windows: u32,
     pub placed_windows: u32,
+    pub reopened_windows: u32,
     /// What could not be restored and why.
     pub problems: Vec<String>,
     /// In a dry run, the steps a restore would take.
@@ -300,7 +304,69 @@ fn place(window: &LiveWindow, saved: &WindowSnapshot) -> Result<(), String> {
     placed
 }
 
-pub fn restore(snapshot: &Snapshot, dry_run: bool) -> Result<RestoreOutcome, SpatireError> {
+/// The folder each Finder window shows, by window id; None when Finder could not be asked.
+fn finder_folders(outcome: &mut RestoreOutcome) -> Option<Vec<(u32, Option<String>)>> {
+    match finder::windows() {
+        Ok(list) => Some(
+            list.into_iter()
+                .map(|w| (w.finder_id as u32, w.path))
+                .collect(),
+        ),
+        Err(e) => {
+            outcome.problems.push(format!(
+                "could not ask Finder which folders its windows show ({e}); Finder windows were matched by title only"
+            ));
+            None
+        }
+    }
+}
+
+/// Opens a Finder window on `path` on desktop `target` and returns it once accessibility
+/// can act on it.
+fn reopen_finder_window(path: &str, target: u64) -> Result<LiveWindow, String> {
+    go_to(target)?;
+    let id = finder::open_window(path)?;
+    // Measured: listed by the window server and accessibility within about 0.3 s.
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(3) {
+        let pid = windows::all_window_info()
+            .into_iter()
+            .find(|w| w["kCGWindowNumber"].as_u64() == Some(u64::from(id)))
+            .and_then(|w| w["kCGWindowOwnerPID"].as_i64());
+        if let Some(pid) = pid
+            && let Some(w) = ax::windows(pid as i32)
+                .into_iter()
+                .find(|w| w.window_id == Some(id))
+            && let Some(frame) = w.frame
+        {
+            return Ok(LiveWindow {
+                window_id: id,
+                pid: pid as i32,
+                bundle_id: FINDER.into(),
+                app_name: String::new(),
+                title: w.title,
+                frame: Rect {
+                    x: frame.origin.x,
+                    y: frame.origin.y,
+                    width: frame.size.width,
+                    height: frame.size.height,
+                },
+                minimized: false,
+                // Measured to be the desktop on screen; if not, the move step carries it.
+                spaces: skylight::spaces_for_window(id),
+                element: Some(w.element),
+            });
+        }
+        sleep(Duration::from_millis(50));
+    }
+    Err("the new window did not show up".into())
+}
+
+pub fn restore(
+    snapshot: &Snapshot,
+    dry_run: bool,
+    reopen_finder_windows: bool,
+) -> Result<RestoreOutcome, SpatireError> {
     if !ax::is_trusted() {
         return Err(SpatireError::AccessibilityDenied);
     }
@@ -321,9 +387,24 @@ pub fn restore(snapshot: &Snapshot, dry_run: bool) -> Result<RestoreOutcome, Spa
             .map(|app| format!("{app} answered too slowly; some of its windows may not be found")),
     );
     let live = inventory.windows;
+    let folders = if wanted.iter().any(|(w, _)| w.finder_path.is_some()) {
+        finder_folders(&mut outcome)
+    } else {
+        None
+    };
+    let folder_of = |w: &LiveWindow| match &folders {
+        Some(list) if w.bundle_id == FINDER => list
+            .iter()
+            .find(|(id, _)| *id == w.window_id)
+            .map_or(LiveFolder::Unknown, |(_, path)| {
+                LiveFolder::Known(path.clone())
+            }),
+        _ => LiveFolder::Unknown,
+    };
 
     // Pair saved and live windows app by app.
     let mut pairs: Vec<(WindowSnapshot, u64, &LiveWindow)> = Vec::new();
+    let mut unmatched: Vec<(WindowSnapshot, u64)> = Vec::new();
     let mut bundles: Vec<&str> = wanted.iter().map(|(w, _)| w.bundle_id.as_str()).collect();
     bundles.sort_unstable();
     bundles.dedup();
@@ -342,6 +423,7 @@ pub fn restore(snapshot: &Snapshot, dry_run: bool) -> Result<RestoreOutcome, Spa
                     bundle_id: w.bundle_id.clone(),
                     title: w.title.clone(),
                     frame: w.frame,
+                    folder: folder_of(w),
                 })
                 .collect::<Vec<_>>(),
             same_boot,
@@ -349,12 +431,47 @@ pub fn restore(snapshot: &Snapshot, dry_run: bool) -> Result<RestoreOutcome, Spa
         for ((saved_window, target), live_index) in saved.into_iter().zip(matched) {
             match live_index {
                 Some(i) => pairs.push((saved_window.clone(), *target, candidates[i])),
-                None => outcome
-                    .problems
-                    .push(format!("{} is not open", label(saved_window))),
+                None => unmatched.push((saved_window.clone(), *target)),
             }
         }
     }
+
+    let mut reopened: Vec<(WindowSnapshot, u64, LiveWindow)> = Vec::new();
+    for (saved, target) in unmatched {
+        let path = match &saved.finder_path {
+            Some(path) if reopen_finder_windows && saved.bundle_id == FINDER => path,
+            _ => {
+                outcome
+                    .problems
+                    .push(format!("{} is not open", label(&saved)));
+                continue;
+            }
+        };
+        if !std::path::Path::new(path).is_dir() {
+            outcome.problems.push(format!(
+                "{} was not reopened: {path} no longer exists",
+                label(&saved)
+            ));
+            continue;
+        }
+        if dry_run {
+            outcome.planned.push(format!(
+                "open a Finder window on {path} on desktop {}",
+                skylight::desktop_number(target).map_or("?".into(), |n| n.to_string())
+            ));
+            continue;
+        }
+        match reopen_finder_window(path, target) {
+            Ok(window) => {
+                outcome.reopened_windows += 1;
+                reopened.push((saved, target, window));
+            }
+            Err(e) => outcome
+                .problems
+                .push(format!("could not reopen {}: {e}", label(&saved))),
+        }
+    }
+    pairs.extend(reopened.iter().map(|(s, t, w)| (s.clone(), *t, w)));
 
     let mut moved = vec![false; pairs.len()];
     let mut stuck = vec![false; pairs.len()];
