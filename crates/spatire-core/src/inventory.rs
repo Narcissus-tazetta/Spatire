@@ -1,0 +1,154 @@
+//! The windows that exist right now, joined across the window server (Spaces, order, frames),
+//! accessibility (titles, minimized state, the element to act on) and the owning app.
+
+use std::collections::{BTreeMap, HashMap};
+
+use objc2_app_kit::{NSApplicationActivationPolicy, NSRunningApplication};
+use objc2_application_services::AXUIElement;
+use objc2_core_foundation::CFRetained;
+
+use crate::model::Rect;
+use crate::sys::{ax, skylight, windows};
+
+/// Windows smaller than this in either dimension are helpers (tooltips, 1×1 hosts), not windows
+/// a person arranges.
+const MIN_SIDE: f64 = 60.0;
+
+/// Element ids scanned per app when looking for windows on other Spaces.
+const MAX_ELEMENT_ID: u64 = 1000;
+
+#[derive(Debug, Clone)]
+pub struct LiveWindow {
+    pub window_id: u32,
+    pub pid: i32,
+    pub bundle_id: String,
+    pub app_name: String,
+    pub title: Option<String>,
+    pub frame: Rect,
+    pub minimized: bool,
+    pub spaces: Vec<u64>,
+    /// Absent when the app does not expose the window through accessibility.
+    pub element: Option<CFRetained<AXUIElement>>,
+}
+
+struct AppInfo {
+    bundle_id: String,
+    name: String,
+}
+
+fn regular_app(pid: i32) -> Option<AppInfo> {
+    let app = NSRunningApplication::runningApplicationWithProcessIdentifier(pid)?;
+    if app.activationPolicy() != NSApplicationActivationPolicy::Regular {
+        return None;
+    }
+    Some(AppInfo {
+        bundle_id: app.bundleIdentifier()?.to_string(),
+        name: app
+            .localizedName()
+            .map(|n| n.to_string())
+            .unwrap_or_default(),
+    })
+}
+
+fn rect_from_bounds(bounds: &serde_json::Value) -> Option<Rect> {
+    Some(Rect {
+        x: bounds["X"].as_f64()?,
+        y: bounds["Y"].as_f64()?,
+        width: bounds["Width"].as_f64()?,
+        height: bounds["Height"].as_f64()?,
+    })
+}
+
+/// AX windows of an app keyed by window id: the current Space's from kAXWindowsAttribute, the
+/// rest found by remote-token scan. The flag is false when the app was too slow to scan fully.
+fn ax_windows(pid: i32) -> (HashMap<u32, ax::AxWindow>, bool) {
+    let scan = ax::windows_by_remote_token(pid, MAX_ELEMENT_ID);
+    let mut found = HashMap::new();
+    for w in ax::windows(pid).into_iter().chain(scan.windows) {
+        if let Some(id) = w.window_id {
+            found.entry(id).or_insert(w);
+        }
+    }
+    (found, scan.complete)
+}
+
+pub struct Inventory {
+    pub windows: Vec<LiveWindow>,
+    /// Apps that answered accessibility too slowly: some of their windows may lack a title or
+    /// an element to act on.
+    pub slow_apps: Vec<String>,
+}
+
+/// Ordinary app windows on every Space, front to back.
+pub fn live_windows() -> Inventory {
+    let infos: Vec<serde_json::Value> = windows::all_window_info()
+        .into_iter()
+        .filter(|w| w["kCGWindowLayer"].as_i64() == Some(0))
+        .collect();
+
+    let mut apps: BTreeMap<i32, Option<AppInfo>> = BTreeMap::new();
+    let mut ax_by_pid: HashMap<i32, HashMap<u32, ax::AxWindow>> = HashMap::new();
+    let mut slow_apps = Vec::new();
+    let mut result = Vec::new();
+    for info in infos {
+        let (Some(window_id), Some(pid), Some(frame)) = (
+            info["kCGWindowNumber"].as_u64().map(|v| v as u32),
+            info["kCGWindowOwnerPID"].as_i64().map(|v| v as i32),
+            rect_from_bounds(&info["kCGWindowBounds"]),
+        ) else {
+            continue;
+        };
+        if frame.width < MIN_SIDE || frame.height < MIN_SIDE {
+            continue;
+        }
+        let Some(app) = apps.entry(pid).or_insert_with(|| regular_app(pid)) else {
+            continue;
+        };
+        let ax_window = ax_by_pid
+            .entry(pid)
+            .or_insert_with(|| {
+                let (found, complete) = ax_windows(pid);
+                if !complete {
+                    slow_apps.push(app.name.clone());
+                }
+                found
+            })
+            .get(&window_id);
+        // Windows the app reports through AX must be real windows; sheets, popovers and
+        // drawers come back with other roles or subroles.
+        if let Some(w) = ax_window
+            && !matches!(w.subrole.as_deref(), Some("AXStandardWindow" | "AXDialog"))
+        {
+            continue;
+        }
+        let spaces = skylight::spaces_for_window(window_id);
+        if spaces.is_empty() {
+            // Not on any Space: an off-screen buffer or a window being torn down.
+            continue;
+        }
+        result.push(LiveWindow {
+            window_id,
+            pid,
+            bundle_id: app.bundle_id.clone(),
+            app_name: app.name.clone(),
+            title: ax_window.and_then(|w| w.title.clone()).or_else(|| {
+                info.get("kCGWindowName")
+                    .and_then(|n| n.as_str())
+                    .map(str::to_owned)
+            }),
+            frame: ax_window.and_then(|w| w.frame).map_or(frame, |f| Rect {
+                x: f.origin.x,
+                y: f.origin.y,
+                width: f.size.width,
+                height: f.size.height,
+            }),
+            minimized: ax_window.and_then(|w| w.minimized).unwrap_or(false),
+            spaces,
+            element: ax_window.map(|w| w.element.clone()),
+        });
+    }
+    Inventory {
+        windows: result,
+        slow_apps,
+    }
+}

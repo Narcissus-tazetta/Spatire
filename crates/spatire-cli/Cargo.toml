@@ -1,0 +1,17 @@
+[package]
+name = "spatire-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "spatire"
+path = "src/main.rs"
+
+[dependencies]
+spatire-core.workspace = true
+serde_json.workspace = true
+objc2-core-foundation.workspace = true
+objc2-core-graphics.workspace = true
+objc2-application-services.workspace = true

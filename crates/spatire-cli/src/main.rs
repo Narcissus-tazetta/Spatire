@@ -1,0 +1,549 @@
+use serde_json::{Value, json};
+use std::time::Duration;
+
+use spatire_core::sys::space_ops::{self, MoveMethod};
+use spatire_core::sys::{ax, mission_control, private::private, skylight, windows};
+use spatire_core::{api, store};
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let command = args.first().map(String::as_str).unwrap_or("help");
+    match command {
+        "private" => {
+            for (name, ok) in private().availability() {
+                println!("{:<36} {}", name, if ok { "found" } else { "MISSING" });
+            }
+        }
+        "spaces" => print(&skylight::managed_display_spaces()),
+        "ax-windows" => {
+            let pid: i32 = args
+                .get(1)
+                .and_then(|s| s.parse().ok())
+                .expect("usage: ax-windows <pid>");
+            println!("trusted: {}", ax::is_trusted());
+            println!("-- AXWindows");
+            for w in ax::windows(pid) {
+                print_ax(&w);
+            }
+            println!("-- remote token scan");
+            let started = std::time::Instant::now();
+            let scan = ax::windows_by_remote_token(pid, 1000);
+            for w in &scan.windows {
+                print_ax(w);
+            }
+            println!(
+                "({} windows, {:?}, complete: {})",
+                scan.windows.len(),
+                started.elapsed(),
+                scan.complete
+            );
+        }
+        "bridged-methods" => {
+            for name in space_ops::bridged_operation_methods() {
+                println!("{name}");
+            }
+            println!("symbols: {:?}", space_ops::bridged_function_symbols());
+        }
+        "hotkeys" => {
+            for n in 1..=16 {
+                let id = space_ops::desktop_hot_key_id(n);
+                println!(
+                    "desktop {n:>2} (#{id}): {:?}",
+                    space_ops::symbolic_hot_key(id)
+                );
+            }
+        }
+        "set-frame" => {
+            let usage = "set-frame <pid> <window-id> <x> <y> <w> <h>";
+            let pid: i32 = arg(&args, 1, usage);
+            let window: u32 = arg(&args, 2, usage);
+            let (x, y, w, h): (f64, f64, f64, f64) = (
+                arg(&args, 3, usage),
+                arg(&args, 4, usage),
+                arg(&args, 5, usage),
+                arg(&args, 6, usage),
+            );
+            let found = ax::windows_by_remote_token(pid, 1000)
+                .windows
+                .into_iter()
+                .find(|c| c.window_id == Some(window))
+                .expect("window not found through AX");
+            use objc2_core_foundation::{CGPoint, CGSize};
+            println!(
+                "size: {:?}",
+                ax::set_size(
+                    &found.element,
+                    CGSize {
+                        width: w,
+                        height: h
+                    }
+                )
+            );
+            println!(
+                "position: {:?}",
+                ax::set_position(&found.element, CGPoint { x, y })
+            );
+            println!(
+                "size: {:?}",
+                ax::set_size(
+                    &found.element,
+                    CGSize {
+                        width: w,
+                        height: h
+                    }
+                )
+            );
+            println!("frame now: {:?}", ax::frame(&found.element));
+        }
+        "drag-test" => {
+            // drag-test <x> <y> <tap: hid|session> <source: none|hid|combined>
+            use objc2_core_graphics::*;
+            let x: f64 = arg(&args, 1, "drag-test x y tap source");
+            let y: f64 = arg(&args, 2, "drag-test x y tap source");
+            let tap = match args.get(3).map(String::as_str) {
+                Some("session") => CGEventTapLocation::SessionEventTap,
+                _ => CGEventTapLocation::HIDEventTap,
+            };
+            let source = match args.get(4).map(String::as_str) {
+                Some("hid") => CGEventSource::new(CGEventSourceStateID::HIDSystemState),
+                Some("combined") => CGEventSource::new(CGEventSourceStateID::CombinedSessionState),
+                _ => None,
+            };
+            let post = |kind: CGEventType, px: f64| {
+                let e = CGEvent::new_mouse_event(
+                    source.as_deref(),
+                    kind,
+                    objc2_core_foundation::CGPoint { x: px, y },
+                    CGMouseButton::Left,
+                )
+                .unwrap();
+                CGEvent::post(tap, Some(&e));
+            };
+            post(CGEventType::MouseMoved, x);
+            std::thread::sleep(Duration::from_millis(50));
+            post(CGEventType::LeftMouseDown, x);
+            for i in 1..=20 {
+                std::thread::sleep(Duration::from_millis(16));
+                post(CGEventType::LeftMouseDragged, x + f64::from(i) * 3.0);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+            post(CGEventType::LeftMouseUp, x + 60.0);
+        }
+        "mc-toggle" => {
+            mission_control::toggle().expect("toggle Mission Control");
+            println!(
+                "open: {}",
+                mission_control::wait_until_open(true, Duration::from_secs(3))
+            );
+        }
+        "mc-dump" => {
+            let opened = mission_control::mission_control_root().is_none();
+            if opened {
+                mission_control::toggle().unwrap();
+                println!(
+                    "opened: {}",
+                    mission_control::wait_until_open(true, Duration::from_secs(3))
+                );
+            }
+            let mut lines = Vec::new();
+            match mission_control::mission_control_root() {
+                Some(mc) => mission_control::dump(&mc, 0, 4, &mut lines),
+                None => lines.push("no Mission Control tree".into()),
+            }
+            if opened {
+                mission_control::toggle().unwrap();
+                mission_control::wait_until_open(false, Duration::from_secs(3));
+            }
+            for line in lines {
+                println!("{line}");
+            }
+        }
+        "dock-children" => {
+            let dock = ax::application(mission_control::dock_pid().expect("Dock pid"));
+            if args.get(1).map(String::as_str) == Some("--toggle") {
+                mission_control::toggle().unwrap();
+                std::thread::sleep(Duration::from_millis(1500));
+            }
+            let mut lines = Vec::new();
+            mission_control::dump(&dock, 0, 1, &mut lines);
+            for line in lines {
+                println!("{line}");
+            }
+        }
+        "ax-dump" => {
+            let pid: i32 = arg(&args, 1, "ax-dump <pid> [depth]");
+            let depth: usize = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(6);
+            let mut lines = Vec::new();
+            mission_control::dump(&ax::application(pid), 0, depth, &mut lines);
+            for line in lines {
+                println!("{line}");
+            }
+        }
+        "add-desktop" => {
+            let before = skylight::displays();
+            let result = mission_control::add_desktops(None, 1);
+            std::thread::sleep(Duration::from_millis(500));
+            let after = skylight::displays();
+            println!(
+                "result={result:?} spaces before={:?} after={:?}",
+                before
+                    .iter()
+                    .map(|d| d.spaces.iter().map(|s| s.id).collect::<Vec<_>>())
+                    .collect::<Vec<_>>(),
+                after
+                    .iter()
+                    .map(|d| d.spaces.iter().map(|s| s.id).collect::<Vec<_>>())
+                    .collect::<Vec<_>>()
+            );
+        }
+        "set-minimized" => {
+            let usage = "set-minimized <pid> <window-id> <true|false>";
+            let pid: i32 = arg(&args, 1, usage);
+            let window: u32 = arg(&args, 2, usage);
+            let minimized: bool = arg(&args, 3, usage);
+            let found = ax::windows_by_remote_token(pid, 1000)
+                .windows
+                .into_iter()
+                .find(|c| c.window_id == Some(window))
+                .expect("window not found through AX");
+            println!(
+                "{:?}",
+                ax::set_bool(&found.element, "AXMinimized", minimized)
+            );
+        }
+        "ax-attrs" => {
+            let pid: i32 = arg(&args, 1, "ax-attrs <pid> <window-id>");
+            let window: u32 = arg(&args, 2, "ax-attrs <pid> <window-id>");
+            let found = ax::windows_by_remote_token(pid, 1000)
+                .windows
+                .into_iter()
+                .find(|c| c.window_id == Some(window))
+                .expect("window not found through AX");
+            for name in ax::attribute_names(&found.element) {
+                let value = ax::attribute(&found.element, &name)
+                    .map(|v| spatire_core::sys::cf::to_json(&v).to_string())
+                    .unwrap_or_else(|e| format!("{e:?}"));
+                println!("{name} = {}", value.chars().take(160).collect::<String>());
+            }
+            if let Some(child) = args.get(3) {
+                let sub = ax::attribute(&found.element, child)
+                    .expect("no such attribute")
+                    .downcast::<objc2_application_services::AXUIElement>()
+                    .expect("not an element");
+                println!("-- {child}");
+                for name in ax::attribute_names(&sub) {
+                    let value = ax::attribute(&sub, &name)
+                        .map(|v| spatire_core::sys::cf::to_json(&v).to_string())
+                        .unwrap_or_else(|e| format!("{e:?}"));
+                    println!("{name} = {}", value.chars().take(160).collect::<String>());
+                }
+            }
+        }
+        "finder" => match spatire_core::sys::finder::windows() {
+            Ok(list) => {
+                for w in list {
+                    println!("{w:?}");
+                }
+            }
+            Err(e) => println!("error: {e}"),
+        },
+        "cursor" => {
+            let event = objc2_core_graphics::CGEvent::new(None).expect("CGEventCreate");
+            println!("{:?}", objc2_core_graphics::CGEvent::location(Some(&event)));
+        }
+        "current" => {
+            for d in skylight::displays() {
+                println!("{} current={}", d.display, d.current);
+            }
+        }
+        "switch" => {
+            let space: u64 = arg(&args, 1, "switch <space-id> [sls|hotkey]");
+            let method = args.get(2).map(String::as_str).unwrap_or("sls");
+            let (display, number) = skylight::locate(space).expect("no such space");
+            match method {
+                "sls" => space_ops::switch_with_skylight(&display.display, space),
+                "hotkey" => space_ops::switch_with_hot_key(number).expect("hot key switch failed"),
+                other => panic!("unknown method {other}"),
+            }
+            std::thread::sleep(Duration::from_millis(800));
+            let now = skylight::current_space(&display.display);
+            println!("requested {space} (desktop {number}) via {method}: current is now {now}");
+        }
+        "move" => {
+            let window: u32 = arg(
+                &args,
+                1,
+                "move <window-id> <space-id> <direct|compat|bridged|drag>",
+            );
+            let space: u64 = arg(
+                &args,
+                2,
+                "move <window-id> <space-id> <direct|compat|bridged|drag>",
+            );
+            let method = args.get(3).map(String::as_str).unwrap_or("bridged");
+            let before = skylight::spaces_for_window(window);
+            let result = match method {
+                "direct" => space_ops::move_window(window, space, MoveMethod::Direct),
+                "compat" => space_ops::move_window(window, space, MoveMethod::Compat),
+                "bridged" => space_ops::move_window(window, space, MoveMethod::Bridged),
+                "bridged-fallback" => {
+                    space_ops::move_window(window, space, MoveMethod::BridgedFallback)
+                }
+                "bridged-function" => {
+                    space_ops::move_window(window, space, MoveMethod::BridgedFunction)
+                }
+                "drag" => {
+                    let info = windows::all_window_info()
+                        .into_iter()
+                        .find(|w| w["kCGWindowNumber"].as_u64() == Some(u64::from(window)))
+                        .expect("no such window");
+                    let pid = info["kCGWindowOwnerPID"]
+                        .as_i64()
+                        .expect("window has a pid") as i32;
+                    let ax_window = ax::windows(pid)
+                        .into_iter()
+                        .find(|w| w.window_id == Some(window))
+                        .expect("window is not on the current Space");
+                    println!("raise: {:?}", ax::raise(pid, &ax_window.element));
+                    std::thread::sleep(Duration::from_millis(300));
+                    let frame = ax_window.frame.expect("window has a frame");
+                    let point =
+                        ax::drag_handle(window, frame).expect("no empty spot in the title bar");
+                    println!("drag handle: {point:?}");
+                    let (_, number) = skylight::locate(space).expect("no such space");
+                    space_ops::move_with_drag(point, number)
+                }
+                other => panic!("unknown method {other}"),
+            };
+            let landed = result.is_ok()
+                && space_ops::wait_until_on_space(window, space, Duration::from_millis(1500));
+            println!(
+                "method={method} result={result:?} before={before:?} after={:?} landed={landed}",
+                skylight::spaces_for_window(window)
+            );
+        }
+        "windows" => print(&Value::Array(window_rows(
+            args.iter().any(|a| a == "--all"),
+        ))),
+        "remove-test-desktop" => {
+            let space: u64 = arg(&args, 1, "remove-test-desktop <space-id>");
+            let (display, _) = skylight::locate(space).expect("no such Space");
+            let display_id = (skylight::displays().len() > 1)
+                .then(|| skylight::display_id_for_uuid(&display.display).expect("no display id"));
+            match mission_control::remove_desktop(display_id, space) {
+                Ok(()) => println!("removed Space {space}"),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        "press-button" => {
+            // press-button <pid> <title>: presses a button in any of the app's windows.
+            let usage = "press-button <pid> <title>";
+            let pid: i32 = arg(&args, 1, usage);
+            let title = args.get(2).expect(usage);
+            fn find(
+                element: &objc2_application_services::AXUIElement,
+                title: &str,
+                depth: usize,
+            ) -> Option<objc2_core_foundation::CFRetained<objc2_application_services::AXUIElement>>
+            {
+                for child in ax::elements_attribute(element, "AXChildren") {
+                    if ax::string_attribute(&child, "AXRole").as_deref() == Some("AXButton")
+                        && ax::string_attribute(&child, "AXTitle").as_deref() == Some(title)
+                    {
+                        return Some(child);
+                    }
+                    if depth > 0
+                        && let Some(found) = find(&child, title, depth - 1)
+                    {
+                        return Some(found);
+                    }
+                }
+                None
+            }
+            let app = ax::application(pid);
+            let button = ax::elements_attribute(&app, "AXWindows")
+                .iter()
+                .find_map(|w| find(w, title, 5))
+                .expect("no such button");
+            println!("{:?}", ax::perform(&button, "AXPress"));
+        }
+        "press-menu" => {
+            // press-menu <pid> <menu> <item>: presses an item of the app's main menu bar.
+            let usage = "press-menu <pid> <menu> <item>";
+            let pid: i32 = arg(&args, 1, usage);
+            let (menu, item) = (args.get(2).expect(usage), args.get(3).expect(usage));
+            let app = ax::application(pid);
+            let bar = ax::elements_attribute(&app, "AXChildren")
+                .into_iter()
+                .find(|c| ax::string_attribute(c, "AXRole").as_deref() == Some("AXMenuBar"))
+                .expect("no menu bar");
+            let top = ax::elements_attribute(&bar, "AXChildren")
+                .into_iter()
+                .find(|c| ax::string_attribute(c, "AXTitle").as_deref() == Some(menu.as_str()))
+                .expect("no such menu");
+            let entry = ax::elements_attribute(&top, "AXChildren")
+                .into_iter()
+                .flat_map(|m| ax::elements_attribute(&m, "AXChildren"))
+                .find(|c| ax::string_attribute(c, "AXTitle").as_deref() == Some(item.as_str()))
+                .expect("no such item");
+            println!("{:?}", ax::perform(&entry, "AXPress"));
+        }
+        "status-menu" => {
+            // status-menu <pid> [open | press <title>]: lists the app's menu bar extra, or presses an item.
+            let pid: i32 = arg(&args, 1, "status-menu <pid> [open]");
+            let app = ax::application(pid);
+            // The extras bar is the app's second AXMenuBar child; AXExtrasMenuBar has no value here.
+            let bars: Vec<_> = ax::elements_attribute(&app, "AXChildren")
+                .into_iter()
+                .filter(|c| ax::string_attribute(c, "AXRole").as_deref() == Some("AXMenuBar"))
+                .collect();
+            let bar = bars.get(1).expect("no menu bar extra");
+            for item in ax::elements_attribute(bar, "AXChildren") {
+                println!("item {:?}", ax::string_attribute(&item, "AXTitle"));
+                if args.get(2).map(String::as_str) == Some("open") {
+                    println!("press: {:?}", ax::perform(&item, "AXPress"));
+                    std::thread::sleep(Duration::from_millis(500));
+                }
+                for menu in ax::elements_attribute(&item, "AXChildren") {
+                    for entry in ax::elements_attribute(&menu, "AXChildren") {
+                        if args.get(2).map(String::as_str) == Some("press")
+                            && ax::string_attribute(&entry, "AXTitle").as_deref()
+                                == args.get(3).map(String::as_str)
+                        {
+                            println!("pressed: {:?}", ax::perform(&entry, "AXPress"));
+                        }
+                        println!(
+                            "  {:?} enabled={:?}",
+                            ax::string_attribute(&entry, "AXTitle"),
+                            ax::bool_attribute(&entry, "AXEnabled")
+                        );
+                    }
+                }
+            }
+        }
+        "save" => match api::save_current_layout() {
+            Ok(s) => {
+                println!("saved {} desktop(s), {} window(s)", s.desktops, s.windows);
+                for w in s.warnings {
+                    println!("warning: {w}");
+                }
+            }
+            Err(e) => fail(e),
+        },
+        "saved" => match store::load(&store::default_path()) {
+            Ok(snapshot) => {
+                for (d, display) in snapshot.displays.iter().enumerate() {
+                    println!("display {} {}", d + 1, display.uuid);
+                    for (i, space) in display.spaces.iter().enumerate() {
+                        println!("  {:>2} {:?} {}", i + 1, space.kind, space.uuid);
+                        for w in &space.windows {
+                            let f = w.frame;
+                            println!(
+                                "       {} {:?} #{} {:.0},{:.0} {:.0}x{:.0}{}{}",
+                                w.app_name,
+                                w.title.as_deref().unwrap_or(""),
+                                w.window_id,
+                                f.x,
+                                f.y,
+                                f.width,
+                                f.height,
+                                if w.minimized { " minimized" } else { "" },
+                                w.finder_path
+                                    .as_deref()
+                                    .map(|p| format!(" {p}"))
+                                    .unwrap_or_default(),
+                            );
+                        }
+                    }
+                }
+            }
+            Err(e) => fail(e),
+        },
+        "restore" => match api::restore_saved_layout(args.iter().any(|a| a == "--dry-run")) {
+            Ok(r) => {
+                println!(
+                    "created {} desktop(s), moved {} window(s), placed {} window(s)",
+                    r.created_desktops, r.moved_windows, r.placed_windows
+                );
+                for step in r.planned {
+                    println!("plan: {step}");
+                }
+                for problem in r.problems {
+                    println!("problem: {problem}");
+                }
+            }
+            Err(e) => fail(e),
+        },
+        _ => {
+            eprintln!(
+                "usage: spatire <save|saved|restore [--dry-run]|private|spaces|windows [--all]|...>"
+            );
+            std::process::exit(2);
+        }
+    }
+}
+
+fn print_ax(w: &ax::AxWindow) {
+    let spaces = w
+        .window_id
+        .map(skylight::spaces_for_window)
+        .unwrap_or_default();
+    println!(
+        "wid={:?} spaces={:?} title={:?} role={:?}/{:?} minimized={:?} frame={:?}",
+        w.window_id,
+        spaces,
+        w.title,
+        w.role,
+        w.subrole,
+        w.minimized,
+        w.frame
+            .map(|f| (f.origin.x, f.origin.y, f.size.width, f.size.height))
+    );
+}
+
+fn arg<T: std::str::FromStr>(args: &[String], index: usize, usage: &str) -> T {
+    args.get(index)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or_else(|| {
+            eprintln!("usage: spatire {usage}");
+            std::process::exit(2)
+        })
+}
+
+fn print(value: &Value) {
+    println!(
+        "{}",
+        serde_json::to_string_pretty(value).expect("JSON values always serialize")
+    );
+}
+
+/// Layer-0 windows (ordinary app windows) with the Spaces they belong to. `--all` keeps every
+/// layer, which includes menu bar items, the Dock and overlays.
+fn window_rows(all_layers: bool) -> Vec<Value> {
+    windows::all_window_info()
+        .into_iter()
+        .filter(|w| all_layers || w["kCGWindowLayer"].as_i64() == Some(0))
+        .map(|w| {
+            let id = w["kCGWindowNumber"].as_u64().unwrap_or(0) as u32;
+            json!({
+                "id": id,
+                "pid": w["kCGWindowOwnerPID"],
+                "owner": w["kCGWindowOwnerName"],
+                "name": w.get("kCGWindowName"),
+                "layer": w["kCGWindowLayer"],
+                "bounds": w["kCGWindowBounds"],
+                "onscreen": w.get("kCGWindowIsOnscreen"),
+                "alpha": w["kCGWindowAlpha"],
+                "spaces": skylight::spaces_for_window(id),
+            })
+        })
+        .collect()
+}
+
+fn fail(error: spatire_core::error::SpatireError) -> ! {
+    eprintln!("error: {error}");
+    std::process::exit(1);
+}

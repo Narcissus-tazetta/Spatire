@@ -1,0 +1,79 @@
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::inventory::live_windows;
+use crate::model::{
+    DisplaySnapshot, SNAPSHOT_VERSION, Snapshot, SpaceKind, SpaceSnapshot, WindowSnapshot,
+};
+use crate::sys::{boot, finder, skylight};
+
+#[derive(Debug)]
+pub struct Capture {
+    pub snapshot: Snapshot,
+    /// Things that were left out and why, for the person to see.
+    pub warnings: Vec<String>,
+}
+
+pub fn capture() -> Capture {
+    let mut warnings = Vec::new();
+    let inventory = live_windows();
+    warnings.extend(inventory.slow_apps.iter().map(|app| {
+        format!("{app} answered too slowly; some of its windows may be saved without a title")
+    }));
+    let windows = inventory.windows;
+    let finder_paths = match finder::windows() {
+        Ok(list) => list
+            .into_iter()
+            .filter_map(|w| Some((w.finder_id as u32, w.path?)))
+            .collect(),
+        Err(e) => {
+            warnings.push(format!("Finder folders were not saved: {e}"));
+            Vec::new()
+        }
+    };
+
+    let displays = skylight::displays()
+        .into_iter()
+        .map(|display| DisplaySnapshot {
+            uuid: display.display.clone(),
+            spaces: display
+                .spaces
+                .iter()
+                .map(|space| SpaceSnapshot {
+                    uuid: space.uuid.clone(),
+                    kind: SpaceKind::from_type(space.kind),
+                    // A window on several Spaces is assigned to all desktops; it follows the
+                    // person around and needs no restoring.
+                    windows: windows
+                        .iter()
+                        .filter(|w| w.spaces == [space.id])
+                        .map(|w| WindowSnapshot {
+                            bundle_id: w.bundle_id.clone(),
+                            app_name: w.app_name.clone(),
+                            title: w.title.clone(),
+                            frame: w.frame,
+                            minimized: w.minimized,
+                            window_id: w.window_id,
+                            finder_path: finder_paths
+                                .iter()
+                                .find(|(id, _)| *id == w.window_id)
+                                .map(|(_, p)| p.clone()),
+                        })
+                        .collect(),
+                })
+                .collect(),
+        })
+        .collect();
+
+    let saved_at = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    Capture {
+        snapshot: Snapshot {
+            version: SNAPSHOT_VERSION,
+            saved_at,
+            boot_time: boot::boot_time(),
+            displays,
+        },
+        warnings,
+    }
+}

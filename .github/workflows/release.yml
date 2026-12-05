@@ -1,0 +1,123 @@
+name: release
+
+on:
+    workflow_dispatch:
+        inputs:
+            version:
+                description: X.Y.Z (needs release-notes/vX.Y.Z.md)
+                required: true
+                type: string
+            universal:
+                description: Build a universal binary including Intel (Intel is untested)
+                required: false
+                type: boolean
+                default: false
+
+permissions:
+    contents: write
+
+env:
+    # Read from the environment in scripts, never pasted into them, so the input cannot become
+    # shell code.
+    VERSION: ${{ inputs.version }}
+
+jobs:
+    build-and-publish:
+        runs-on: macos-26
+        steps:
+            - uses: actions/checkout@v4.4.0
+              with:
+                  fetch-depth: 0
+
+            - name: Require main
+              run: |
+                  # Releases publish the appcast and the cask from the checked-out branch.
+                  test "$GITHUB_REF" = refs/heads/main \
+                    || { echo "release from main only (got $GITHUB_REF)" >&2; exit 1; }
+
+            - name: Check release notes
+              run: |
+                  bash scripts/derive_build_number.sh "$VERSION" >/dev/null
+                  test -s "release-notes/v${VERSION}.md" \
+                    || { echo "release-notes/v${VERSION}.md is missing" >&2; exit 1; }
+
+            - name: Select Xcode 26.5
+              run: |
+                  sudo xcode-select -s /Applications/Xcode_26.5.app
+                  swift --version
+
+            - name: Rust toolchain
+              run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+            - name: Test
+              run: cargo test --locked
+
+            # Accessibility permission follows the signing certificate. Without it every update
+            # would make users grant the permission again, so a release never falls back to ad-hoc.
+            - name: Import signing certificate
+              env:
+                  P12_BASE64: ${{ secrets.SPATIRE_SIGNING_CERT_P12 }}
+                  P12_PASSWORD: ${{ secrets.SPATIRE_SIGNING_CERT_PASSWORD }}
+              run: |
+                  test -n "$P12_BASE64" || { echo "Missing secret: SPATIRE_SIGNING_CERT_P12" >&2; exit 1; }
+                  KEYCHAIN="$RUNNER_TEMP/signing.keychain-db"
+                  KEYCHAIN_PASSWORD="$(openssl rand -hex 16)"
+                  security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+                  security set-keychain-settings -lut 21600 "$KEYCHAIN"
+                  security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+                  printf '%s' "$P12_BASE64" | base64 --decode > "$RUNNER_TEMP/signing.p12"
+                  security import "$RUNNER_TEMP/signing.p12" -k "$KEYCHAIN" -P "$P12_PASSWORD" -T /usr/bin/codesign
+                  rm "$RUNNER_TEMP/signing.p12"
+                  security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" >/dev/null
+                  security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
+                  security find-identity -p codesigning | grep -q '"Spatire Release"' \
+                    || { echo "the certificate is not named Spatire Release" >&2; exit 1; }
+
+            - name: Install create-dmg
+              run: brew install create-dmg
+
+            - name: Build zip and dmg
+              env:
+                  ARCH_MODE: ${{ inputs.universal && 'universal' || 'arm64' }}
+                  CODESIGN_IDENTITY: Spatire Release
+              run: ./scripts/package.sh "$VERSION"
+
+            - name: Update appcast
+              env:
+                  SPARKLE_PRIVATE_ED_KEY: ${{ secrets.SPARKLE_PRIVATE_ED_KEY }}
+              run: |
+                  test -n "$SPARKLE_PRIVATE_ED_KEY" || { echo "Missing secret: SPARKLE_PRIVATE_ED_KEY" >&2; exit 1; }
+                  ./scripts/update-appcast.sh "$VERSION"
+
+            - name: Create release
+              env:
+                  GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+              run: |
+                  gh release create "v${VERSION}" \
+                    "dist/Spatire-macos-v${VERSION}.zip" \
+                    "dist/Spatire-macos-v${VERSION}.dmg" \
+                    --title "v${VERSION}" \
+                    --notes-file "release-notes/v${VERSION}.md"
+
+            # Pushed only after the archives exist, and before the tap, so a tap failure never
+            # holds back Sparkle updates.
+            - name: Commit appcast
+              run: |
+                  git config user.name github-actions
+                  git config user.email github-actions@github.com
+                  git add docs/appcast.xml
+                  git commit -m "chore: update appcast v${VERSION}"
+                  git pull --rebase origin main
+                  git push origin HEAD:main
+
+            - name: Publish Homebrew cask
+              env:
+                  HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+                  ARCH_MODE: ${{ inputs.universal && 'universal' || 'arm64' }}
+              run: |
+                  if [ -z "$HOMEBREW_TAP_TOKEN" ]; then
+                    echo "::warning title=Homebrew cask skipped::HOMEBREW_TAP_TOKEN is not set, so the cask in the tap was not updated"
+                    echo "### Homebrew cask was skipped (HOMEBREW_TAP_TOKEN is not set)" >> "$GITHUB_STEP_SUMMARY"
+                    exit 0
+                  fi
+                  ./scripts/publish-homebrew-cask.sh "$VERSION"

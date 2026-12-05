@@ -1,0 +1,16 @@
+import SpatireCore
+
+/// The Rust core blocks while it reads and drives the screen, so every call leaves the main actor.
+enum Core {
+    @concurrent static func save() async throws -> SaveSummary {
+        try saveCurrentLayout()
+    }
+
+    @concurrent static func savedInfo() async throws -> SaveSummary? {
+        try savedLayoutInfo()
+    }
+
+    @concurrent static func restore() async throws -> RestoreReport {
+        try restoreSavedLayout(dryRun: false)
+    }
+}

@@ -1,0 +1,29 @@
+name: test
+
+on:
+    push:
+        branches: [main]
+    pull_request:
+
+jobs:
+    test:
+        runs-on: macos-26
+        steps:
+            - uses: actions/checkout@v4.4.0
+
+            - name: Select Xcode 26.5
+              run: |
+                  sudo xcode-select -s /Applications/Xcode_26.5.app
+                  swift --version
+
+            - name: Rust checks
+              run: |
+                  rustup component add rustfmt clippy
+                  cargo fmt --all --check
+                  cargo clippy --locked --all-targets -- -D warnings
+                  cargo test --locked
+
+            - name: Build the app
+              env:
+                  CODESIGN_IDENTITY: "-"
+              run: scripts/build-app.sh

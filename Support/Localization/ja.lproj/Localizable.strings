@@ -1,0 +1,39 @@
+/* Menu */
+"Allow Accessibility Access…" = "アクセシビリティを許可…";
+"Save Current Layout" = "現在の配置を保存";
+"Saving…" = "保存中…";
+"Restore Saved Layout" = "保存した配置を復元";
+"Restoring…" = "復元中…";
+/* %@ is the date and time of the last save. */
+"Last saved: %@" = "最終保存：%@";
+"Not saved yet" = "まだ保存していません";
+"Saved layout cannot be read" = "保存した配置を読み込めません";
+"Launch at Login" = "ログイン時に起動";
+"Settings…" = "設定…";
+"Quit Spatire" = "終了";
+
+/* Alerts */
+"The layout was saved, with some gaps" = "配置を保存しましたが、一部を記録できませんでした";
+"Some windows could not be restored" = "一部のウィンドウを復元できませんでした";
+"Launch at login could not be changed" = "ログイン時の起動を切り替えられませんでした";
+"Something went wrong" = "問題が起きました";
+"Spatire needs Accessibility access" = "Spatire にはアクセシビリティの許可が必要です";
+"Turn on Spatire in the list that Open System Settings shows, then try again." = "「システム設定を開く」で表示される一覧で Spatire をオンにしてから、もう一度お試しください。";
+"No layout has been saved yet" = "まだ配置を保存していません";
+"Choose Save Current Layout first." = "先に「現在の配置を保存」を選んでください。";
+"The saved layout cannot be read" = "保存した配置を読み込めません";
+"The layout could not be saved" = "配置を保存できませんでした";
+
+/* Settings */
+"Permissions" = "権限";
+"Accessibility" = "アクセシビリティ";
+"Allowed" = "許可済み";
+"Allow…" = "許可…";
+"General" = "一般";
+"Updates" = "アップデート";
+"Check for Updates Automatically" = "自動的にアップデートを確認";
+"Check for Updates…" = "アップデートを確認…";
+"Updates are turned off in local builds." = "ローカルビルドではアップデートを無効にしています。";
+"Version" = "バージョン";
+"Open System Settings" = "システム設定を開く";
+"Cancel" = "キャンセル";
