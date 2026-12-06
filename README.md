@@ -36,6 +36,14 @@ The shortcuts reach desktops 1 to 16; windows on later desktops (possible only w
 
 Everything stays on the Mac: the layout is a JSON file in `~/Library/Application Support/Spatire/`.
 
+## Install
+
+Releases support Apple Silicon only.
+
+```bash
+brew install --cask narcissus-tazetta/tap/spatire
+```
+
 ## Building
 
 Requires Rust (stable) and Xcode 26 or later.
