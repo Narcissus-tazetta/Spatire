@@ -13,6 +13,7 @@ use crate::error::SpatireError;
 use crate::inventory::{self, LiveWindow};
 use crate::matching::{self, LiveFolder, LiveSpace};
 use crate::model::{Rect, Snapshot, SpaceKind, WindowSnapshot};
+use crate::report::{LaunchFailure, Problem, Reason, WindowLabel};
 use crate::sys::skylight::{self, DisplayEntry};
 use crate::sys::{apps, ax, boot, finder, mission_control, space_ops, windows};
 
@@ -36,7 +37,7 @@ pub struct RestoreOutcome {
     pub reopened_windows: u32,
     pub launched_apps: u32,
     /// What could not be restored and why.
-    pub problems: Vec<String>,
+    pub problems: Vec<Problem>,
     /// In a dry run, the steps a restore would take.
     pub planned: Vec<String>,
 }
@@ -66,11 +67,8 @@ fn pick_displays<'a>(
         .collect()
 }
 
-fn label(w: &WindowSnapshot) -> String {
-    match w.title.as_deref() {
-        Some(t) if !t.is_empty() => format!("{} “{}”", w.app_name, t),
-        _ => w.app_name.clone(),
-    }
+fn label(w: &WindowSnapshot) -> WindowLabel {
+    WindowLabel::of(w)
 }
 
 /// Saved windows paired with the desktop they belong on, for every display still connected.
@@ -83,9 +81,9 @@ fn targets(
     let picked = pick_displays(snapshot, live);
     for (index, (saved, display)) in snapshot.displays.iter().zip(picked).enumerate() {
         let Some(display) = display else {
-            outcome
-                .problems
-                .push(format!("display {} is not connected", index + 1));
+            outcome.problems.push(Problem::DisplayNotConnected {
+                display: index as u32 + 1,
+            });
             continue;
         };
         let mapping = matching::map_spaces(&saved.spaces, &live_spaces(display));
@@ -103,7 +101,7 @@ fn targets(
                     space
                         .windows
                         .iter()
-                        .map(|w| format!("{} was in full screen; left as is", label(w))),
+                        .map(|w| Problem::FullScreen { window: label(w) }),
                 ),
             }
         }
@@ -136,10 +134,9 @@ fn add_missing_desktops(
         let display_id = if live.len() > 1 {
             Some(
                 skylight::display_id_for_uuid(&display.display).ok_or_else(|| {
-                    SpatireError::System(format!(
-                        "display {} has no display id to find it in Mission Control",
-                        index + 1
-                    ))
+                    SpatireError::DisplayNotFound {
+                        display: index as u32 + 1,
+                    }
                 })?,
             )
         } else {
@@ -155,7 +152,7 @@ fn add_missing_desktops(
             .map(|d| d.spaces.len())
             .sum::<usize>();
         outcome.created_desktops += after.saturating_sub(before) as u32;
-        added.map_err(SpatireError::System)?;
+        added.map_err(|detail| SpatireError::AddDesktopsFailed { detail })?;
     }
     Ok(())
 }
@@ -172,19 +169,21 @@ fn wait_until_visible(space: u64, timeout: Duration) -> bool {
 }
 
 /// Shows `space` and waits for the slide animation to settle.
-fn go_to(space: u64) -> Result<(), String> {
+fn go_to(space: u64) -> Result<(), Reason> {
     if skylight::visible_spaces().contains(&space) {
         return Ok(());
     }
-    let number = skylight::desktop_number(space).ok_or("the desktop no longer exists")?;
+    let number = skylight::desktop_number(space).ok_or(Reason::DesktopGone)?;
     if number > MAX_SHORTCUT_DESKTOP {
-        return Err(format!(
-            "desktop {number} has no keyboard shortcut (only 1–16 do)"
-        ));
+        return Err(Reason::NoShortcut {
+            desktop: number as u32,
+        });
     }
     space_ops::switch_with_hot_key(number)?;
     if !wait_until_visible(space, Duration::from_secs(2)) {
-        return Err(format!("desktop {number} did not come on screen"));
+        return Err(Reason::DesktopDidNotAppear {
+            desktop: number as u32,
+        });
     }
     sleep(Duration::from_millis(350));
     Ok(())
@@ -199,18 +198,16 @@ fn element_for(window: &LiveWindow) -> Option<CFRetained<AXUIElement>> {
     })
 }
 
-fn move_window(window: &LiveWindow, target: u64) -> Result<(), String> {
-    let source = *window.spaces.first().ok_or("the window is on no desktop")?;
-    let target_number =
-        skylight::desktop_number(target).ok_or("the target desktop no longer exists")?;
+fn move_window(window: &LiveWindow, target: u64) -> Result<(), Reason> {
+    let source = *window.spaces.first().ok_or(Reason::OnNoDesktop)?;
+    let target_number = skylight::desktop_number(target).ok_or(Reason::TargetDesktopGone)?;
     if target_number > MAX_SHORTCUT_DESKTOP {
-        return Err(format!(
-            "desktop {target_number} has no keyboard shortcut (only 1–16 do)"
-        ));
+        return Err(Reason::NoShortcut {
+            desktop: target_number as u32,
+        });
     }
     go_to(source)?;
-    let element =
-        element_for(window).ok_or("the app does not expose the window to accessibility")?;
+    let element = element_for(window).ok_or(Reason::NotAccessible)?;
     if !window.minimized {
         return carry(window, &element, target, target_number);
     }
@@ -229,31 +226,38 @@ fn carry(
     element: &AXUIElement,
     target: u64,
     target_number: usize,
-) -> Result<(), String> {
+) -> Result<(), Reason> {
     match ax::raise(window.pid, element) {
         AXError::Success => {}
-        err => return Err(format!("could not bring the window to the front ({err:?})")),
+        err => {
+            return Err(Reason::CouldNotRaise {
+                detail: format!("{err:?}"),
+            });
+        }
     }
     sleep(Duration::from_millis(250));
-    let frame = ax::frame(element).ok_or("the window reports no frame")?;
-    let handle =
-        ax::drag_handle(window.window_id, frame).ok_or("no free spot in the title bar to hold")?;
+    let frame = ax::frame(element).ok_or(Reason::NoFrame)?;
+    let handle = ax::drag_handle(window.window_id, frame).ok_or(Reason::NoGrabSpot)?;
     space_ops::move_with_drag(handle, target_number)?;
     if space_ops::wait_until_on_space(window.window_id, target, Duration::from_millis(1500)) {
         Ok(())
     } else {
-        Err("the window did not follow the drag".into())
+        Err(Reason::DidNotFollowDrag)
     }
 }
 
 /// Minimizes or brings back a window and waits until it reports the new state.
-fn set_minimized(element: &AXUIElement, minimized: bool) -> Result<(), String> {
+fn set_minimized(element: &AXUIElement, minimized: bool) -> Result<(), Reason> {
     if ax::bool_attribute(element, "AXMinimized") == Some(minimized) {
         return Ok(());
     }
     match ax::set_bool(element, "AXMinimized", minimized) {
         AXError::Success => {}
-        err => return Err(format!("could not change minimizing ({err:?})")),
+        err => {
+            return Err(Reason::CouldNotChangeMinimizing {
+                detail: format!("{err:?}"),
+            });
+        }
     }
     let started = Instant::now();
     while started.elapsed() < Duration::from_secs(2) {
@@ -265,15 +269,14 @@ fn set_minimized(element: &AXUIElement, minimized: bool) -> Result<(), String> {
         sleep(Duration::from_millis(50));
     }
     Err(if minimized {
-        "the window did not minimize".into()
+        Reason::DidNotMinimize
     } else {
-        "the window did not come back from the Dock".into()
+        Reason::DidNotUnminimize
     })
 }
 
-fn place(window: &LiveWindow, saved: &WindowSnapshot) -> Result<(), String> {
-    let element =
-        element_for(window).ok_or("the app does not expose the window to accessibility")?;
+fn place(window: &LiveWindow, saved: &WindowSnapshot) -> Result<(), Reason> {
+    let element = element_for(window).ok_or(Reason::NotAccessible)?;
     // A minimized window ignores frame changes until it is back.
     set_minimized(&element, false)?;
     let size = CGSize {
@@ -291,7 +294,7 @@ fn place(window: &LiveWindow, saved: &WindowSnapshot) -> Result<(), String> {
         },
     );
     ax::set_size(&element, size);
-    let now = ax::frame(&element).ok_or("the window reports no frame")?;
+    let now = ax::frame(&element).ok_or(Reason::NoFrame)?;
     let now = Rect {
         x: now.origin.x,
         y: now.origin.y,
@@ -301,10 +304,12 @@ fn place(window: &LiveWindow, saved: &WindowSnapshot) -> Result<(), String> {
     let placed = if now.distance(&saved.frame) <= PLACEMENT_TOLERANCE {
         Ok(())
     } else {
-        Err(format!(
-            "ended at {:.0},{:.0} {:.0}×{:.0}",
-            now.x, now.y, now.width, now.height
-        ))
+        Err(Reason::EndedAt {
+            x: now.x,
+            y: now.y,
+            width: now.width,
+            height: now.height,
+        })
     };
     set_minimized(&element, saved.minimized)?;
     placed
@@ -319,9 +324,9 @@ fn finder_folders(outcome: &mut RestoreOutcome) -> Option<Vec<(u32, Option<Strin
                 .collect(),
         ),
         Err(e) => {
-            outcome.problems.push(format!(
-                "could not ask Finder which folders its windows show ({e}); Finder windows were matched by title only"
-            ));
+            outcome
+                .problems
+                .push(Problem::FinderUnavailable { detail: e });
             None
         }
     }
@@ -329,7 +334,7 @@ fn finder_folders(outcome: &mut RestoreOutcome) -> Option<Vec<(u32, Option<Strin
 
 /// Opens a Finder window on `path` on desktop `target` and returns it once accessibility
 /// can act on it.
-fn reopen_finder_window(path: &str, target: u64) -> Result<LiveWindow, String> {
+fn reopen_finder_window(path: &str, target: u64) -> Result<LiveWindow, Reason> {
     go_to(target)?;
     let id = finder::open_window(path)?;
     // Measured: listed by the window server and accessibility within about 0.3 s.
@@ -365,7 +370,7 @@ fn reopen_finder_window(path: &str, target: u64) -> Result<LiveWindow, String> {
         }
         sleep(Duration::from_millis(50));
     }
-    Err("the new window did not show up".into())
+    Err(Reason::NewWindowDidNotAppear)
 }
 
 /// Ordinary-sized windows of the given processes, for telling when a launch has settled.
@@ -404,9 +409,10 @@ fn launch_closed_apps(
             if apps::is_installed(&bundle_id) {
                 outcome.planned.push(format!("launch {name}"));
             } else {
-                outcome
-                    .problems
-                    .push(format!("{name} was not launched: it is not installed"));
+                outcome.problems.push(Problem::NotLaunched {
+                    app: name,
+                    reason: LaunchFailure::NotInstalled,
+                });
             }
             skipped.insert(bundle_id);
         }
@@ -421,9 +427,10 @@ fn launch_closed_apps(
                 pids.push(pid);
             }
             Err(e) => {
-                outcome
-                    .problems
-                    .push(format!("{name} was not launched: {e}"));
+                outcome.problems.push(Problem::NotLaunched {
+                    app: name,
+                    reason: e,
+                });
                 skipped.insert(bundle_id);
             }
         }
@@ -451,10 +458,9 @@ fn launch_closed_apps(
             return skipped;
         }
     }
-    outcome.problems.push(format!(
-        "launched apps were still opening windows after {} s; later windows were not restored",
-        LAUNCH_WAIT.as_secs()
-    ));
+    outcome.problems.push(Problem::LaunchTimedOut {
+        seconds: LAUNCH_WAIT.as_secs() as u32,
+    });
     skipped
 }
 
@@ -468,7 +474,8 @@ pub fn restore(
         return Err(SpatireError::AccessibilityDenied);
     }
     // Frames read while Mission Control is open are its thumbnails, not the windows.
-    mission_control::ensure_closed().map_err(SpatireError::System)?;
+    mission_control::ensure_closed()
+        .map_err(|detail| SpatireError::MissionControlStuck { detail })?;
     let mut outcome = RestoreOutcome::default();
     let visible_before = skylight::visible_spaces();
     let same_boot = snapshot.boot_time.is_some() && snapshot.boot_time == boot::boot_time();
@@ -488,7 +495,7 @@ pub fn restore(
         inventory
             .slow_apps
             .iter()
-            .map(|app| format!("{app} answered too slowly; some of its windows may not be found")),
+            .map(|app| Problem::SlowApp { app: app.clone() }),
     );
     let live = inventory.windows;
     let folders = if wanted.iter().any(|(w, _)| w.finder_path.is_some()) {
@@ -547,17 +554,17 @@ pub fn restore(
             // Already reported (not installed) or planned (dry-run launch).
             _ if not_launched.contains(&saved.bundle_id) => continue,
             _ => {
-                outcome
-                    .problems
-                    .push(format!("{} is not open", label(&saved)));
+                outcome.problems.push(Problem::NotOpen {
+                    window: label(&saved),
+                });
                 continue;
             }
         };
         if !std::path::Path::new(path).is_dir() {
-            outcome.problems.push(format!(
-                "{} was not reopened: {path} no longer exists",
-                label(&saved)
-            ));
+            outcome.problems.push(Problem::FolderGone {
+                window: label(&saved),
+                path: path.clone(),
+            });
             continue;
         }
         if dry_run {
@@ -572,9 +579,10 @@ pub fn restore(
                 outcome.reopened_windows += 1;
                 reopened.push((saved, target, window));
             }
-            Err(e) => outcome
-                .problems
-                .push(format!("could not reopen {}: {e}", label(&saved))),
+            Err(e) => outcome.problems.push(Problem::CouldNotReopen {
+                window: label(&saved),
+                reason: e,
+            }),
         }
     }
     pairs.extend(reopened.iter().map(|(s, t, w)| (s.clone(), *t, w)));
@@ -600,9 +608,10 @@ pub fn restore(
             }
             Err(e) => {
                 stuck[i] = true;
-                outcome
-                    .problems
-                    .push(format!("could not move {}: {e}", label(saved)));
+                outcome.problems.push(Problem::CouldNotMove {
+                    window: label(saved),
+                    reason: e,
+                });
             }
         }
     }
@@ -626,9 +635,10 @@ pub fn restore(
         }
         match place(window, saved) {
             Ok(()) => outcome.placed_windows += 1,
-            Err(e) => outcome
-                .problems
-                .push(format!("could not place {}: {e}", label(saved))),
+            Err(e) => outcome.problems.push(Problem::CouldNotPlace {
+                window: label(saved),
+                reason: e,
+            }),
         }
     }
 
@@ -641,12 +651,10 @@ pub fn restore(
             let result = if skylight::desktop_number(space).is_some() {
                 go_to(space)
             } else {
-                Err("it was a full-screen app, which has no shortcut to switch to".into())
+                Err(Reason::FullScreenNoShortcut)
             };
             if let Err(e) = result {
-                outcome
-                    .problems
-                    .push(format!("could not go back to the starting screen: {e}"));
+                outcome.problems.push(Problem::CouldNotReturn { reason: e });
             }
         }
     }

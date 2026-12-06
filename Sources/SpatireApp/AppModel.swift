@@ -76,7 +76,7 @@ final class AppModel {
                 if !summary.warnings.isEmpty {
                     Alert.show(
                         title: String(localized: "The layout was saved, with some gaps"),
-                        items: summary.warnings)
+                        items: summary.warnings.map(\.text))
                 }
                 if summary.desktopsReorderAutomatically
                     && !UserDefaults.standard.bool(forKey: Self.skipReorderingNoticeKey)
@@ -108,7 +108,7 @@ final class AppModel {
                 if !report.problems.isEmpty {
                     Alert.show(
                         title: String(localized: "Some windows could not be restored"),
-                        items: report.problems)
+                        items: report.problems.map(\.text))
                 }
             case .failure(let error):
                 present(error)
@@ -211,13 +211,34 @@ final class AppModel {
             Alert.show(
                 title: String(localized: "No layout has been saved yet"),
                 message: String(localized: "Choose Save Current Layout first."))
-        case .UnreadableSnapshot(let message):
+        case .UnreadableSnapshot(let path, let detail):
             savedLayout = .unreadable
-            Alert.show(title: String(localized: "The saved layout cannot be read"), message: message)
-        case .Write(let message):
-            Alert.show(title: String(localized: "The layout could not be saved"), message: message)
-        case .System(let message):
-            Alert.show(title: String(localized: "Something went wrong"), message: message)
+            Alert.show(
+                title: String(localized: "The saved layout cannot be read"),
+                message: withDetail(path, detail))
+        case .Write(let path, let detail):
+            Alert.show(
+                title: String(localized: "The layout could not be saved"),
+                message: withDetail(path, detail))
+        case .MissionControlStuck(let detail):
+            Alert.show(
+                title: String(localized: "Mission Control did not close"),
+                message: withDetail(String(localized: "Close Mission Control, then try again."), detail))
+        case .AddDesktopsFailed(let detail):
+            Alert.show(
+                title: String(localized: "Desktops could not be added"),
+                message: withDetail(
+                    String(localized: "Add the missing desktops in Mission Control, then try again."),
+                    detail))
+        case .DisplayNotFound(let display):
+            Alert.show(
+                title: String(localized: "A display could not be found"),
+                message: String(localized: "Display \(String(display)) could not be found in Mission Control."))
+        case .DockSettings(let detail):
+            Alert.show(
+                title: String(localized: "The Dock setting could not be changed"),
+                message: withDetail(
+                    String(localized: "Turn it off in System Settings > Desktop & Dock."), detail))
         }
     }
 }

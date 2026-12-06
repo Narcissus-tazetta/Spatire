@@ -12,7 +12,7 @@ pub fn default_path() -> PathBuf {
 pub fn save(snapshot: &Snapshot, path: &Path) -> Result<(), SpatireError> {
     let write_error = |e: std::io::Error| SpatireError::Write {
         path: path.display().to_string(),
-        reason: e.to_string(),
+        detail: e.to_string(),
     };
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(write_error)?;
@@ -25,9 +25,9 @@ pub fn save(snapshot: &Snapshot, path: &Path) -> Result<(), SpatireError> {
 }
 
 pub fn load(path: &Path) -> Result<Snapshot, SpatireError> {
-    let unreadable = |reason: String| SpatireError::UnreadableSnapshot {
+    let unreadable = |detail: String| SpatireError::UnreadableSnapshot {
         path: path.display().to_string(),
-        reason,
+        detail,
     };
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,

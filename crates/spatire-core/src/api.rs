@@ -7,6 +7,7 @@ use objc2_core_foundation::{CFBoolean, CFDictionary};
 
 use crate::error::SpatireError;
 use crate::model::Snapshot;
+use crate::report::{Problem, SaveWarning};
 use crate::sys::{ax, dock_prefs, mission_control};
 use crate::{capture, restore, store};
 
@@ -24,7 +25,7 @@ pub struct SaveSummary {
     pub saved_at: i64,
     pub desktops: u32,
     pub windows: u32,
-    pub warnings: Vec<String>,
+    pub warnings: Vec<SaveWarning>,
     /// macOS moves desktops around on its own while this is on, so the saved order drifts.
     pub desktops_reorder_automatically: bool,
 }
@@ -36,11 +37,11 @@ pub struct RestoreReport {
     pub placed_windows: u32,
     pub reopened_windows: u32,
     pub launched_apps: u32,
-    pub problems: Vec<String>,
+    pub problems: Vec<Problem>,
     pub planned: Vec<String>,
 }
 
-fn summary(snapshot: &Snapshot, warnings: Vec<String>) -> SaveSummary {
+fn summary(snapshot: &Snapshot, warnings: Vec<SaveWarning>) -> SaveSummary {
     SaveSummary {
         saved_at: snapshot.saved_at,
         desktops: snapshot.desktop_count() as u32,
@@ -74,7 +75,8 @@ pub fn save_current_layout() -> Result<SaveSummary, SpatireError> {
         return Err(SpatireError::AccessibilityDenied);
     }
     // Frames read while Mission Control is open are its thumbnails, not the windows.
-    mission_control::ensure_closed().map_err(SpatireError::System)?;
+    mission_control::ensure_closed()
+        .map_err(|detail| SpatireError::MissionControlStuck { detail })?;
     let captured = capture::capture();
     store::save(&captured.snapshot, &store::default_path())?;
     Ok(summary(&captured.snapshot, captured.warnings))
@@ -95,7 +97,7 @@ pub fn saved_layout_info() -> Result<Option<SaveSummary>, SpatireError> {
 #[uniffi::export]
 pub fn turn_off_desktop_reordering() -> Result<(), SpatireError> {
     let _busy = busy();
-    dock_prefs::turn_off_reordering().map_err(SpatireError::System)
+    dock_prefs::turn_off_reordering().map_err(|detail| SpatireError::DockSettings { detail })
 }
 
 #[uniffi::export]

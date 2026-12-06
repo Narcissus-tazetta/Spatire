@@ -43,3 +43,53 @@
 "Version" = "バージョン";
 "Open System Settings" = "システム設定を開く";
 "Cancel" = "キャンセル";
+
+/* Restore problems and save warnings. Untranslated system details follow in parentheses. */
+/* A message followed by the system's own description of the failure. */
+"%@ (%@)" = "%1$@（%2$@）";
+/* An app name and one of its window titles. */
+"%@ “%@”" = "%1$@「%2$@」";
+"the desktop no longer exists" = "デスクトップがなくなっています";
+"the target desktop no longer exists" = "移動先のデスクトップがなくなっています";
+"desktop %@ has no keyboard shortcut (only 1–16 do)" = "デスクトップ %@ には切り替えのショートカットがありません（1〜16 のみ）";
+"desktop %@ did not come on screen" = "デスクトップ %@ が表示されませんでした";
+"the window is on no desktop" = "ウィンドウがどのデスクトップにもありません";
+"the app does not expose the window to accessibility" = "アプリがこのウィンドウをアクセシビリティから操作させません";
+"could not bring the window to the front" = "ウィンドウを前面に出せませんでした";
+"the window reports no frame" = "ウィンドウの位置と大きさを取得できません";
+"no free spot in the title bar to hold" = "タイトルバーにつかめる場所がありません";
+"the window did not follow the drag" = "ドラッグしてもウィンドウが移りませんでした";
+"could not minimize or unminimize the window" = "ウィンドウを Dock にしまう・戻すことができませんでした";
+"the window did not minimize" = "ウィンドウが Dock にしまわれませんでした";
+"the window did not come back from the Dock" = "ウィンドウが Dock から戻りませんでした";
+/* Where a window ended up: x,y then width×height. */
+"ended at %@,%@ %@×%@" = "位置 %1$@,%2$@・大きさ %3$@×%4$@ で止まりました";
+"the new window did not show up" = "新しいウィンドウが現れませんでした";
+"it was a full-screen app, which has no shortcut to switch to" = "元の画面はフルスクリーンのアプリで、切り替えるショートカットがありません";
+"an unexpected error occurred" = "予期しないエラーが起きました";
+"Display %@ is not connected." = "ディスプレイ %@ が接続されていません。";
+"%@ was in full screen and was left as is." = "%@ はフルスクリーンだったため、そのままにしました。";
+"%@ was not launched because it is not installed." = "%@ はインストールされていないため、起動しませんでした。";
+"%@ did not start in time." = "%@ が時間内に起動しませんでした。";
+"%@ could not be launched." = "%@ を起動できませんでした。";
+"Launched apps were still opening windows after %@ seconds; later windows were not restored." = "起動したアプリが %@ 秒たってもウィンドウを開き続けていたため、それ以降のウィンドウは復元していません。";
+"%@ answered too slowly; some of its windows may not have been found." = "%@ の応答が遅く、一部のウィンドウを見つけられなかった可能性があります。";
+"Finder could not tell which folders its windows show, so Finder windows were matched by title only." = "Finder から各ウィンドウのフォルダを取得できなかったため、Finder のウィンドウはタイトルだけで照合しました。";
+"%@ is not open." = "%@ が開いていません。";
+"%@ was not reopened because %@ no longer exists." = "%2$@ がもうないため、%1$@ を開き直しませんでした。";
+"Could not reopen %@: %@" = "%1$@ を開き直せませんでした：%2$@";
+"Could not move %@: %@" = "%1$@ を移動できませんでした：%2$@";
+"Could not place %@: %@" = "%1$@ を元の位置に置けませんでした：%2$@";
+"Could not go back to the desktop you started on: %@" = "復元前に表示していたデスクトップに戻れませんでした：%@";
+"%@ answered too slowly; some of its windows may have been saved without a title." = "%@ の応答が遅く、一部のウィンドウをタイトルなしで保存した可能性があります。";
+"The folders of Finder windows were not saved." = "Finder ウィンドウのフォルダを保存できませんでした。";
+
+/* Errors */
+"Mission Control did not close" = "Mission Control が閉じませんでした";
+"Close Mission Control, then try again." = "Mission Control を閉じてから、もう一度お試しください。";
+"Desktops could not be added" = "デスクトップを追加できませんでした";
+"Add the missing desktops in Mission Control, then try again." = "足りないデスクトップを Mission Control で追加してから、もう一度お試しください。";
+"A display could not be found" = "ディスプレイが見つかりません";
+"Display %@ could not be found in Mission Control." = "Mission Control でディスプレイ %@ が見つかりませんでした。";
+"The Dock setting could not be changed" = "Dock の設定を変更できませんでした";
+"Turn it off in System Settings > Desktop & Dock." = "システム設定の「デスクトップとDock」でオフにしてください。";

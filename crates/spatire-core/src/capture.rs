@@ -4,21 +4,25 @@ use crate::inventory::live_windows;
 use crate::model::{
     DisplaySnapshot, SNAPSHOT_VERSION, Snapshot, SpaceKind, SpaceSnapshot, WindowSnapshot,
 };
+use crate::report::SaveWarning;
 use crate::sys::{boot, finder, skylight};
 
 #[derive(Debug)]
 pub struct Capture {
     pub snapshot: Snapshot,
     /// Things that were left out and why, for the person to see.
-    pub warnings: Vec<String>,
+    pub warnings: Vec<SaveWarning>,
 }
 
 pub fn capture() -> Capture {
     let mut warnings = Vec::new();
     let inventory = live_windows();
-    warnings.extend(inventory.slow_apps.iter().map(|app| {
-        format!("{app} answered too slowly; some of its windows may be saved without a title")
-    }));
+    warnings.extend(
+        inventory
+            .slow_apps
+            .iter()
+            .map(|app| SaveWarning::SlowApp { app: app.clone() }),
+    );
     let windows = inventory.windows;
     let finder_paths = match finder::windows() {
         Ok(list) => list
@@ -26,7 +30,7 @@ pub fn capture() -> Capture {
             .filter_map(|w| Some((w.finder_id as u32, w.path?)))
             .collect(),
         Err(e) => {
-            warnings.push(format!("Finder folders were not saved: {e}"));
+            warnings.push(SaveWarning::FinderFoldersNotSaved { detail: e });
             Vec::new()
         }
     };
