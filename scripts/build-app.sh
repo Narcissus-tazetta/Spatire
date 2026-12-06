@@ -75,6 +75,14 @@ cp Support/Info.plist "$APP/Contents/Info.plist"
 cp -R Support/Localization/*.lproj "$APP/Contents/Resources/"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 
+# Icon Composer's .icon compiles only through actool: Assets.car holds the Liquid Glass icon,
+# AppIcon.icns the flat fallback Finder and the DMG use.
+ICON_TMP="$(mktemp -d)"
+xcrun actool Support/AppIcon.icon --compile "$ICON_TMP" --platform macosx --minimum-deployment-target 26.0 \
+  --app-icon AppIcon --output-partial-info-plist "$ICON_TMP/partial.plist" > /dev/null
+cp "$ICON_TMP/AppIcon.icns" "$ICON_TMP/Assets.car" "$APP/Contents/Resources/"
+rm -rf "$ICON_TMP"
+
 # SwiftPM's rpath points next to the executable; Sparkle lives in Frameworks/. Must precede signing.
 if ! otool -l "$APP/Contents/MacOS/SpatireApp" | grep -q "@executable_path/../Frameworks"; then
   install_name_tool -add_rpath "@executable_path/../Frameworks" "$APP/Contents/MacOS/SpatireApp"
