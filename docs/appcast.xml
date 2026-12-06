@@ -1,0 +1,33 @@
+<?xml version="1.0" standalone="yes"?>
+<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
+    <channel>
+        <title>Spatire</title>
+        <item>
+            <title>0.1.0</title>
+            <pubDate>Sun, 06 Dec 2026 10:54:40 +0000</pubDate>
+            <link>https://github.com/Narcissus-tazetta/Spatire</link>
+            <sparkle:version>100</sparkle:version>
+            <sparkle:shortVersionString>0.1.0</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="markdown"><![CDATA[First public release of Spatire, a menu bar app that saves your desktops and windows and puts them back with one click.
+
+**Save**
+- Records every desktop, empty ones included, and which windows are on each, with their position, size and minimized state.
+- Finder windows remember the folder they show.
+
+**Restore**
+- Adds any missing desktops and moves each window back to its own desktop, position and size. Existing desktops are never removed.
+- Reopens closed Finder windows on their folders and launches apps that were closed, without bringing them to the front. Both can be turned off in Settings.
+- Anything that could not be restored is listed, with the reason.
+
+**Also**
+- If macOS is set to rearrange desktops by recent use, Spatire offers to turn that off so the order you saved stays put.
+- Launch at login, in-app updates through Sparkle, English and Japanese.
+
+Requires macOS 26 or later and Accessibility access. Apple Silicon only, tested on macOS 27.2 with one display. Spatire is not notarized: on first launch, choose **Open Anyway** in System Settings → Privacy & Security.
+]]></description>
+            <enclosure url="https://github.com/Narcissus-tazetta/Spatire/releases/download/v0.1.0/Spatire-macos-v0.1.0.zip" length="3504037" type="application/octet-stream" sparkle:edSignature="WyoG0d287yLkudJdzD6fINeGMpyKn8xcR61kl2dp/IgdREXiy6+j3ORD+F7LQl6XyUDHvLE3W1OTk2G4ouWZCQ=="/>
+        </item>
+    </channel>
+</rss>
