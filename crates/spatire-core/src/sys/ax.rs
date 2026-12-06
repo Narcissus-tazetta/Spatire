@@ -221,7 +221,15 @@ pub fn raise(pid: i32, window: &AXUIElement) -> AXError {
     if err != AXError::Success {
         return err;
     }
-    perform(window, "AXRaise")
+    match perform(window, "AXRaise") {
+        AXError::Success => AXError::Success,
+        // Measured: Calculator lists AXRaise but always answers -25205 to it, while setting
+        // AXMain brings its window to the front of the app.
+        raise_err => match set_bool(window, "AXMain", true) {
+            AXError::Success => AXError::Success,
+            _ => raise_err,
+        },
+    }
 }
 
 /// The frontmost accessibility element under a screen point (top-left origin, points).

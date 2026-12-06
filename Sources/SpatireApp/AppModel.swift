@@ -23,10 +23,14 @@ final class AppModel {
     var reopensFinderWindows: Bool {
         didSet { UserDefaults.standard.set(reopensFinderWindows, forKey: Self.reopenFinderWindowsKey) }
     }
+    var launchesClosedApps: Bool {
+        didSet { UserDefaults.standard.set(launchesClosedApps, forKey: Self.launchClosedAppsKey) }
+    }
 
     @ObservationIgnored private var trustWatch: Task<Void, Never>?
 
     private static let reopenFinderWindowsKey = "reopenFinderWindows"
+    private static let launchClosedAppsKey = "launchClosedApps"
     private static let accessibilitySettings = URL(
         string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!
 
@@ -35,6 +39,8 @@ final class AppModel {
         launchesAtLogin = LoginItem.isEnabled
         reopensFinderWindows =
             UserDefaults.standard.object(forKey: Self.reopenFinderWindowsKey) as? Bool ?? true
+        launchesClosedApps =
+            UserDefaults.standard.object(forKey: Self.launchClosedAppsKey) as? Bool ?? true
         if !isTrusted {
             watchTrust()
         }
@@ -81,10 +87,12 @@ final class AppModel {
         guard activity == .idle else { return }
         activity = .restoring
         let reopenFinderWindows = reopensFinderWindows
+        let launchApps = launchesClosedApps
         Task {
             let result: Result<RestoreReport, any Error>
             do {
-                result = .success(try await Core.restore(reopenFinderWindows: reopenFinderWindows))
+                result = .success(try await Core.restore(
+                        reopenFinderWindows: reopenFinderWindows, launchApps: launchApps))
             } catch {
                 result = .failure(error)
             }

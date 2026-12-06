@@ -26,6 +26,8 @@ Every probe is a subcommand of the `spatire` CLI (`crates/spatire-cli`). The imp
 | Finder window folder and bounds | Accessibility | Not available (`AXDocument` has no value; the title-bar proxy has no URL). |
 | | Apple Events (`NSAppleScript`) | Works, including Finder windows on other Spaces. Finder's `id` of a window equals its CGWindowID. |
 | Open a Finder window on a folder | `make new Finder window to (POSIX file … as alias)` | **Works.** The window opens on the desktop on screen, also when Finder's other windows are on other desktops (4 of 4 tries from desktops 1–4). |
+| Launch an app without bringing it forward | `NSWorkspace openApplicationAtURL:configuration:completionHandler:` with `activates = NO` | **Works.** The front app stays in front and the screen does not switch. |
+| Add a 17th desktop on one display | Mission Control's "add desktop" button | Not possible: the button disappears once a display has 16 desktops. |
 
 ## What the working methods need
 
@@ -78,8 +80,24 @@ addresses windows by index and binds separators outside the tell block.
 **Opening a Finder window.** `make new Finder window` returns the new window's `id` (its
 CGWindowID) after about 0.23 s. The window server lists it about 0.25 s after the call and
 accessibility about 0.3 s after. Finder comes to the front. The folder is reported as Finder
-resolves it: `/tmp/x` comes back as `/private/tmp/x/`. Measured with Finder's tab settings at
-their defaults; with "Prefer tabs when opening documents" set to Always it was not measured.
+resolves it: `/tmp/x` comes back as `/private/tmp/x/`. With "Prefer tabs when opening documents"
+set to Always, the new window becomes a tab of a Finder window already on the desktop on screen:
+a new id is returned and the other window turns into a background tab (no Space). Running apps
+read that setting at launch only, so Finder has to be relaunched for a change to apply.
+
+**Launching an app.** NSWorkspace reports the launch about 0.1–0.2 s after the call. Calculator
+lists its window after about 0.5 s; TextEdit, restoring two documents (one had been on another
+desktop), lists both after about 0.4 s. In every try the windows opened on the desktop on screen,
+whatever desktop they had been on before quitting, and they came back with new window ids but
+their old titles.
+
+**Raising a window.** Calculator lists `AXRaise` among its window's actions but answers every
+call with -25205; setting the window's `AXMain` brings it to the front of the app instead, and a
+window covered by another app's window can then be carried.
+
+**A window being closed.** For about 0.5 s after a window is closed, the window server still
+lists it (alpha fading from 1 to 0, bounds shrinking, still on its Space), while accessibility
+has already dropped it.
 
 ## Hypotheses measured and rejected
 

@@ -19,6 +19,7 @@ struct SettingsView: View {
             Section("General") {
                 Toggle("Launch at Login", isOn: $model.launchAtLogin)
                 Toggle("Reopen Closed Finder Windows", isOn: $model.reopensFinderWindows)
+                Toggle("Launch Closed Apps", isOn: $model.launchesClosedApps)
             }
 
             Section("Updates") {

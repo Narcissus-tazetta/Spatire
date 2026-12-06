@@ -1,3 +1,4 @@
+pub mod apps;
 pub mod ax;
 pub mod boot;
 pub mod cf;

@@ -9,8 +9,9 @@ Spatire is a small menu bar app for macOS that saves every desktop (Space) and t
 - The number and order of desktops on each display, empty ones included. Missing desktops are added; existing desktops are never removed.
 - Which desktop each window is on, and its position, size and minimized state.
 - Finder windows, including the folder each one shows. A closed Finder window is opened again on its folder (Settings → Reopen Closed Finder Windows, on by default); a folder that no longer exists is reported. A Finder window showing another folder is left alone. Only the front tab of a window is recorded.
+- Apps that had windows when the layout was saved and are not running are launched in the background (Settings → Launch Closed Apps, on by default). Spatire waits until their windows stop appearing, then puts the windows it recognizes in place. Which windows come back is up to the app (and to macOS's "Close windows when quitting an application" setting); Spatire never asks an app for a new window, so saved windows the app did not reopen are reported. An app that is no longer installed is reported.
 
-Spatire does not open or quit apps. A window whose app is not running is reported, not recreated.
+Spatire never quits an app.
 
 A saved window is recognized by its title, or by its window id while the Mac has not restarted since the save (so a renamed window is still found). When an app has exactly one unrecognized window saved and one open, they are taken to be the same; with more, nothing is guessed and the saved windows are reported as not found. Several windows with the same title are paired by nearest position. A Finder window is only ever paired with a window showing the same folder.
 
@@ -23,7 +24,7 @@ Spatire uses only what works with System Integrity Protection enabled:
 - A window is carried to another desktop the way a person would: Spatire holds its title bar and presses the "Switch to Desktop N" shortcut. The screen slides between desktops while this happens; leave the mouse alone until it finishes.
 - Window frames are set through the Accessibility API.
 
-The shortcuts reach desktops 1 to 16; windows on later desktops are reported instead of moved. Full-screen apps are left as they are.
+The shortcuts reach desktops 1 to 16; windows on later desktops (possible only with several displays, as one display holds at most 16) are reported instead of moved. Full-screen apps are left as they are.
 
 ## Requirements
 

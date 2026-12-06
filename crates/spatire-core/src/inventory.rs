@@ -12,7 +12,7 @@ use crate::sys::{ax, skylight, windows};
 
 /// Windows smaller than this in either dimension are helpers (tooltips, 1×1 hosts), not windows
 /// a person arranges.
-const MIN_SIDE: f64 = 60.0;
+pub(crate) const MIN_SIDE: f64 = 60.0;
 
 /// Element ids scanned per app when looking for windows on other Spaces.
 const MAX_ELEMENT_ID: u64 = 1000;
@@ -119,6 +119,12 @@ pub fn live_windows() -> Inventory {
         if let Some(w) = ax_window
             && !matches!(w.subrole.as_deref(), Some("AXStandardWindow" | "AXDialog"))
         {
+            continue;
+        }
+        // Measured: for about 0.5 s after it is closed a window stays listed, on its Space,
+        // while its alpha fades to 0, but accessibility drops it at once. Taking it for open
+        // would pair a saved window with it instead of reopening it.
+        if ax_window.is_none() && info["kCGWindowAlpha"].as_f64().is_some_and(|a| a < 1.0) {
             continue;
         }
         let spaces = skylight::spaces_for_window(window_id);

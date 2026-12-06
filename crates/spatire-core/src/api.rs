@@ -33,6 +33,7 @@ pub struct RestoreReport {
     pub moved_windows: u32,
     pub placed_windows: u32,
     pub reopened_windows: u32,
+    pub launched_apps: u32,
     pub problems: Vec<String>,
     pub planned: Vec<String>,
 }
@@ -90,15 +91,17 @@ pub fn saved_layout_info() -> Result<Option<SaveSummary>, SpatireError> {
 pub fn restore_saved_layout(
     dry_run: bool,
     reopen_finder_windows: bool,
+    launch_apps: bool,
 ) -> Result<RestoreReport, SpatireError> {
     let _busy = busy();
     let snapshot = store::load(&store::default_path())?;
-    let outcome = restore::restore(&snapshot, dry_run, reopen_finder_windows)?;
+    let outcome = restore::restore(&snapshot, dry_run, reopen_finder_windows, launch_apps)?;
     Ok(RestoreReport {
         created_desktops: outcome.created_desktops,
         moved_windows: outcome.moved_windows,
         placed_windows: outcome.placed_windows,
         reopened_windows: outcome.reopened_windows,
+        launched_apps: outcome.launched_apps,
         problems: outcome.problems,
         planned: outcome.planned,
     })

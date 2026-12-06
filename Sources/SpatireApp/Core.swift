@@ -10,7 +10,10 @@ enum Core {
         try savedLayoutInfo()
     }
 
-    @concurrent static func restore(reopenFinderWindows: Bool) async throws -> RestoreReport {
-        try restoreSavedLayout(dryRun: false, reopenFinderWindows: reopenFinderWindows)
+    @concurrent static func restore(reopenFinderWindows: Bool, launchApps: Bool) async throws
+        -> RestoreReport
+    {
+        try restoreSavedLayout(
+            dryRun: false, reopenFinderWindows: reopenFinderWindows, launchApps: launchApps)
     }
 }

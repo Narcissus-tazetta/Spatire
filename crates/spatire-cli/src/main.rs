@@ -282,6 +282,84 @@ fn main() {
                 skylight::visible_spaces()
             );
         }
+        "launch" => {
+            // launch <bundle id>...: launches without activating and reports where windows appear.
+            let ids: Vec<String> = args[1..].to_vec();
+            let front = || {
+                objc2_app_kit::NSWorkspace::sharedWorkspace()
+                    .frontmostApplication()
+                    .and_then(|a| a.bundleIdentifier())
+                    .map(|b| b.to_string())
+            };
+            println!(
+                "front before={:?} visible before={:?}",
+                front(),
+                skylight::visible_spaces()
+            );
+            let started = std::time::Instant::now();
+            let pids = spatire_core::sys::apps::launch_all(&ids);
+            println!("launch results after {:?}: {pids:?}", started.elapsed());
+            let pids: Vec<i32> = pids.into_iter().flatten().collect();
+            let mut last = String::new();
+            while started.elapsed() < Duration::from_secs(12) {
+                let rows: Vec<String> = windows::all_window_info()
+                    .into_iter()
+                    .filter(|w| {
+                        w["kCGWindowLayer"].as_i64() == Some(0)
+                            && pids.contains(&(w["kCGWindowOwnerPID"].as_i64().unwrap_or(0) as i32))
+                            && w["kCGWindowBounds"]["Width"].as_f64().unwrap_or(0.0) >= 60.0
+                            && w["kCGWindowBounds"]["Height"].as_f64().unwrap_or(0.0) >= 60.0
+                    })
+                    .map(|w| {
+                        let id = w["kCGWindowNumber"].as_u64().unwrap_or(0) as u32;
+                        format!(
+                            "{id}:{}:{:?}",
+                            w["kCGWindowName"].as_str().unwrap_or(""),
+                            skylight::spaces_for_window(id)
+                        )
+                    })
+                    .collect();
+                let state = format!(
+                    "finished={:?} front={:?} visible={:?} windows={rows:?}",
+                    pids.iter()
+                        .map(|p| spatire_core::sys::apps::finished_launching(*p))
+                        .collect::<Vec<_>>(),
+                    front(),
+                    skylight::visible_spaces()
+                );
+                if state != last {
+                    println!("{:>6.2}s {state}", started.elapsed().as_secs_f64());
+                    last = state;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+        "raise" => {
+            // raise <pid> <window-id>: reports each step of ax::raise separately.
+            let pid: i32 = arg(&args, 1, "raise <pid> <window-id>");
+            let window: u32 = arg(&args, 2, "raise <pid> <window-id>");
+            let found = ax::windows(pid)
+                .into_iter()
+                .find(|w| w.window_id == Some(window))
+                .expect("window not on the current Space through AX");
+            let app = ax::application(pid);
+            println!(
+                "AXFrontmost before={:?} set={:?}",
+                ax::bool_attribute(&app, "AXFrontmost"),
+                ax::set_bool(&app, "AXFrontmost", true)
+            );
+            println!("AXRaise={:?}", ax::perform(&found.element, "AXRaise"));
+            println!(
+                "AXMain set={:?}",
+                ax::set_bool(&found.element, "AXMain", true)
+            );
+            println!("actions={:?}", ax::action_names(&found.element));
+            std::thread::sleep(Duration::from_millis(300));
+            println!(
+                "AXFrontmost after={:?}",
+                ax::bool_attribute(&app, "AXFrontmost")
+            );
+        }
         "cursor" => {
             let event = objc2_core_graphics::CGEvent::new(None).expect("CGEventCreate");
             println!("{:?}", objc2_core_graphics::CGEvent::location(Some(&event)));
@@ -500,11 +578,16 @@ fn main() {
         "restore" => match api::restore_saved_layout(
             args.iter().any(|a| a == "--dry-run"),
             !args.iter().any(|a| a == "--no-finder"),
+            !args.iter().any(|a| a == "--no-launch"),
         ) {
             Ok(r) => {
                 println!(
-                    "created {} desktop(s), reopened {} Finder window(s), moved {} window(s), placed {} window(s)",
-                    r.created_desktops, r.reopened_windows, r.moved_windows, r.placed_windows
+                    "created {} desktop(s), launched {} app(s), reopened {} Finder window(s), moved {} window(s), placed {} window(s)",
+                    r.created_desktops,
+                    r.launched_apps,
+                    r.reopened_windows,
+                    r.moved_windows,
+                    r.placed_windows
                 );
                 for step in r.planned {
                     println!("plan: {step}");
@@ -517,7 +600,7 @@ fn main() {
         },
         _ => {
             eprintln!(
-                "usage: spatire <save|saved|restore [--dry-run] [--no-finder]|private|spaces|windows [--all]|...>"
+                "usage: spatire <save|saved|restore [--dry-run] [--no-finder] [--no-launch]|launch <bundle-id>...|private|spaces|windows [--all]|...>"
             );
             std::process::exit(2);
         }

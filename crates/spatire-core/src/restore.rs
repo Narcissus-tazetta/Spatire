@@ -1,7 +1,8 @@
-//! Puts a saved layout back: adds missing desktops, reopens closed Finder windows, carries
-//! windows to their saved desktop, then sets their frames. Never removes a desktop and never
-//! quits or launches an app.
+//! Puts a saved layout back: adds missing desktops, launches apps that are not running, reopens
+//! closed Finder windows, carries windows to their saved desktop, then sets their frames. Never
+//! removes a desktop, quits an app or asks an app for a new window.
 
+use std::collections::BTreeSet;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -13,7 +14,7 @@ use crate::inventory::{self, LiveWindow};
 use crate::matching::{self, LiveFolder, LiveSpace};
 use crate::model::{Rect, Snapshot, SpaceKind, WindowSnapshot};
 use crate::sys::skylight::{self, DisplayEntry};
-use crate::sys::{ax, boot, finder, mission_control, space_ops, windows};
+use crate::sys::{apps, ax, boot, finder, mission_control, space_ops, windows};
 
 const FINDER: &str = "com.apple.finder";
 
@@ -22,6 +23,10 @@ const MAX_SHORTCUT_DESKTOP: usize = 16;
 /// How far a placed window may end up from its saved frame and still count as placed; apps
 /// round sizes to their content (terminal cells, minimum sizes).
 const PLACEMENT_TOLERANCE: f64 = 24.0;
+/// Launched apps are waited for until their windows stop changing for this long…
+const LAUNCH_QUIET: Duration = Duration::from_secs(1);
+/// …or this long has passed in all.
+const LAUNCH_WAIT: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Default, Clone)]
 pub struct RestoreOutcome {
@@ -29,6 +34,7 @@ pub struct RestoreOutcome {
     pub moved_windows: u32,
     pub placed_windows: u32,
     pub reopened_windows: u32,
+    pub launched_apps: u32,
     /// What could not be restored and why.
     pub problems: Vec<String>,
     /// In a dry run, the steps a restore would take.
@@ -362,10 +368,101 @@ fn reopen_finder_window(path: &str, target: u64) -> Result<LiveWindow, String> {
     Err("the new window did not show up".into())
 }
 
+/// Ordinary-sized windows of the given processes, for telling when a launch has settled.
+fn windows_of(pids: &[i32]) -> Vec<u64> {
+    windows::all_window_info()
+        .into_iter()
+        .filter(|w| {
+            w["kCGWindowLayer"].as_i64() == Some(0)
+                && w["kCGWindowOwnerPID"]
+                    .as_i64()
+                    .is_some_and(|pid| pids.contains(&(pid as i32)))
+                && w["kCGWindowBounds"]["Width"].as_f64() >= Some(inventory::MIN_SIDE)
+                && w["kCGWindowBounds"]["Height"].as_f64() >= Some(inventory::MIN_SIDE)
+        })
+        .filter_map(|w| w["kCGWindowNumber"].as_u64())
+        .collect()
+}
+
+/// Launches the apps of saved windows that are not running and waits until they have finished
+/// launching and their windows stop changing. Returns the apps that could not be launched,
+/// whose windows need no further report.
+fn launch_closed_apps(
+    wanted: &[(WindowSnapshot, u64)],
+    dry_run: bool,
+    outcome: &mut RestoreOutcome,
+) -> BTreeSet<String> {
+    let mut closed: Vec<(String, String)> = Vec::new();
+    for (w, _) in wanted {
+        if !closed.iter().any(|(b, _)| *b == w.bundle_id) && !apps::is_running(&w.bundle_id) {
+            closed.push((w.bundle_id.clone(), w.app_name.clone()));
+        }
+    }
+    let mut skipped = BTreeSet::new();
+    if dry_run {
+        for (bundle_id, name) in closed {
+            if apps::is_installed(&bundle_id) {
+                outcome.planned.push(format!("launch {name}"));
+            } else {
+                outcome
+                    .problems
+                    .push(format!("{name} was not launched: it is not installed"));
+            }
+            skipped.insert(bundle_id);
+        }
+        return skipped;
+    }
+    let bundle_ids: Vec<String> = closed.iter().map(|(b, _)| b.clone()).collect();
+    let mut pids = Vec::new();
+    for ((bundle_id, name), result) in closed.into_iter().zip(apps::launch_all(&bundle_ids)) {
+        match result {
+            Ok(pid) => {
+                outcome.launched_apps += 1;
+                pids.push(pid);
+            }
+            Err(e) => {
+                outcome
+                    .problems
+                    .push(format!("{name} was not launched: {e}"));
+                skipped.insert(bundle_id);
+            }
+        }
+    }
+    if pids.is_empty() {
+        return skipped;
+    }
+    // Measured: Calculator and TextEdit (restoring two documents) list their windows within
+    // 0.5 s, all on the desktop on screen; apps that are slower or swap a splash window for the
+    // main one are why the wait looks for quiet rather than a count.
+    let started = Instant::now();
+    let mut last = windows_of(&pids);
+    let mut quiet_since = Instant::now();
+    while started.elapsed() < LAUNCH_WAIT {
+        sleep(Duration::from_millis(100));
+        let now = windows_of(&pids);
+        if now != last {
+            last = now;
+            quiet_since = Instant::now();
+            continue;
+        }
+        if quiet_since.elapsed() >= LAUNCH_QUIET
+            && pids.iter().all(|p| apps::finished_launching(*p))
+        {
+            return skipped;
+        }
+    }
+    outcome.problems.push(format!(
+        "launched apps were still opening windows after {} s; later windows were not restored",
+        LAUNCH_WAIT.as_secs()
+    ));
+    skipped
+}
+
 pub fn restore(
     snapshot: &Snapshot,
     dry_run: bool,
     reopen_finder_windows: bool,
+    launch_apps: bool,
 ) -> Result<RestoreOutcome, SpatireError> {
     if !ax::is_trusted() {
         return Err(SpatireError::AccessibilityDenied);
@@ -379,6 +476,13 @@ pub fn restore(
 
     let live_displays = skylight::displays();
     let wanted = targets(snapshot, &live_displays, &mut outcome);
+    // Launched before the inventory so their windows are in it; they open on the desktop on
+    // screen and the move step carries them from there.
+    let not_launched = if launch_apps {
+        launch_closed_apps(&wanted, dry_run, &mut outcome)
+    } else {
+        BTreeSet::new()
+    };
     let inventory = inventory::live_windows();
     outcome.problems.extend(
         inventory
@@ -440,6 +544,8 @@ pub fn restore(
     for (saved, target) in unmatched {
         let path = match &saved.finder_path {
             Some(path) if reopen_finder_windows && saved.bundle_id == FINDER => path,
+            // Already reported (not installed) or planned (dry-run launch).
+            _ if not_launched.contains(&saved.bundle_id) => continue,
             _ => {
                 outcome
                     .problems
