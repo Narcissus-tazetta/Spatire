@@ -14,9 +14,6 @@ use crate::sys::{ax, skylight, windows};
 /// a person arranges.
 pub(crate) const MIN_SIDE: f64 = 60.0;
 
-/// Element ids scanned per app when looking for windows on other Spaces.
-const MAX_ELEMENT_ID: u64 = 1000;
-
 #[derive(Debug, Clone)]
 pub struct LiveWindow {
     pub window_id: u32,
@@ -76,11 +73,22 @@ fn rect_from_bounds(bounds: &serde_json::Value) -> Option<Rect> {
 }
 
 /// AX windows of an app keyed by window id: the current Space's from kAXWindowsAttribute, the
-/// rest found by remote-token scan. The flag is false when the app was too slow to scan fully.
-fn ax_windows(pid: i32) -> (HashMap<u32, ax::AxWindow>, bool) {
-    let scan = ax::windows_by_remote_token(pid, MAX_ELEMENT_ID);
+/// rest found by remote-token scan, which reaches further while a window in `wanted` is missing.
+/// The flag is false when the app was too slow to scan fully.
+fn ax_windows(pid: i32, wanted: &[u32]) -> (HashMap<u32, ax::AxWindow>, bool) {
     let mut found = HashMap::new();
-    for w in ax::windows(pid).into_iter().chain(scan.windows) {
+    for w in ax::windows(pid) {
+        if let Some(id) = w.window_id {
+            found.entry(id).or_insert(w);
+        }
+    }
+    let missing: Vec<u32> = wanted
+        .iter()
+        .copied()
+        .filter(|id| !found.contains_key(id))
+        .collect();
+    let scan = ax::windows_by_remote_token(pid, ax::BASE_ELEMENT_ID, ax::MAX_ELEMENT_ID, &missing);
+    for w in scan.windows {
         if let Some(id) = w.window_id {
             found.entry(id).or_insert(w);
         }
@@ -93,6 +101,14 @@ pub struct Inventory {
     /// Apps that answered accessibility too slowly: some of their windows may lack a title or
     /// an element to act on.
     pub slow_apps: Vec<String>,
+}
+
+struct Candidate {
+    info: serde_json::Value,
+    window_id: u32,
+    pid: i32,
+    frame: Rect,
+    spaces: Vec<u64>,
 }
 
 /// Ordinary app windows on every Space, front to back.
@@ -109,9 +125,7 @@ pub fn live_windows() -> Inventory {
     // Without these functions every window is kept, as before they were used.
     let flags = skylight::window_flags(&ids);
     let mut apps: BTreeMap<i32, Option<AppInfo>> = BTreeMap::new();
-    let mut ax_by_pid: HashMap<i32, HashMap<u32, ax::AxWindow>> = HashMap::new();
-    let mut slow_apps = Vec::new();
-    let mut result = Vec::new();
+    let mut candidates = Vec::new();
     for info in infos {
         let (Some(window_id), Some(pid), Some(frame)) = (
             info["kCGWindowNumber"].as_u64().map(|v| v as u32),
@@ -123,33 +137,11 @@ pub fn live_windows() -> Inventory {
         if frame.width < MIN_SIDE || frame.height < MIN_SIDE {
             continue;
         }
-        let Some(app) = apps.entry(pid).or_insert_with(|| regular_app(pid)) else {
-            continue;
-        };
-        let ax_window = ax_by_pid
+        if apps
             .entry(pid)
-            .or_insert_with(|| {
-                let (found, complete) = ax_windows(pid);
-                if !complete {
-                    slow_apps.push(app.name.clone());
-                }
-                found
-            })
-            .get(&window_id);
-        // Windows the app reports through AX must be real windows; sheets, popovers and
-        // drawers come back with other roles or subroles.
-        if let Some(w) = ax_window
-            && !matches!(w.subrole.as_deref(), Some("AXStandardWindow" | "AXDialog"))
+            .or_insert_with(|| regular_app(pid))
+            .is_none()
         {
-            continue;
-        }
-        // Measured: for about 0.5 s after it is closed a window stays listed, on its Space,
-        // while its alpha fades to 0, but accessibility drops it at once. Taking it for open
-        // would pair a saved window with it instead of reopening it.
-        if ax_window.is_none() && info["kCGWindowAlpha"].as_f64().is_some_and(|a| a < 1.0) {
-            continue;
-        }
-        if ax_window.is_none() && !shown(flags.as_ref().and_then(|f| f.get(&window_id)), app) {
             continue;
         }
         let spaces = skylight::spaces_for_window(window_id);
@@ -157,24 +149,78 @@ pub fn live_windows() -> Inventory {
             // Not on any Space: an off-screen buffer or a window being torn down.
             continue;
         }
-        result.push(LiveWindow {
+        candidates.push(Candidate {
+            info,
             window_id,
             pid,
+            frame,
+            spaces,
+        });
+    }
+
+    // Measured: for about 0.5 s after it is closed a window stays listed, on its Space, while
+    // its alpha fades to 0, but accessibility drops it at once. Taking it for open would pair a
+    // saved window with it instead of reopening it.
+    let kept_without_ax = |c: &Candidate, app: &AppInfo| {
+        !c.info["kCGWindowAlpha"].as_f64().is_some_and(|a| a < 1.0)
+            && shown(flags.as_ref().and_then(|f| f.get(&c.window_id)), app)
+    };
+    let mut wanted: HashMap<i32, Vec<u32>> = HashMap::new();
+    for c in &candidates {
+        if let Some(Some(app)) = apps.get(&c.pid)
+            && kept_without_ax(c, app)
+        {
+            wanted.entry(c.pid).or_default().push(c.window_id);
+        }
+    }
+
+    let mut ax_by_pid: HashMap<i32, HashMap<u32, ax::AxWindow>> = HashMap::new();
+    let mut slow_apps = Vec::new();
+    let mut result = Vec::new();
+    for c in candidates {
+        let Some(Some(app)) = apps.get(&c.pid) else {
+            continue;
+        };
+        let ax_window = ax_by_pid
+            .entry(c.pid)
+            .or_insert_with(|| {
+                let wanted = wanted.get(&c.pid).map_or(&[][..], Vec::as_slice);
+                let (found, complete) = ax_windows(c.pid, wanted);
+                if !complete {
+                    slow_apps.push(app.name.clone());
+                }
+                found
+            })
+            .get(&c.window_id);
+        // Windows the app reports through AX must be real windows; sheets, popovers and
+        // drawers come back with other roles or subroles.
+        if let Some(w) = ax_window
+            && !matches!(w.subrole.as_deref(), Some("AXStandardWindow" | "AXDialog"))
+        {
+            continue;
+        }
+        if ax_window.is_none() && !kept_without_ax(&c, app) {
+            continue;
+        }
+        result.push(LiveWindow {
+            window_id: c.window_id,
+            pid: c.pid,
             bundle_id: app.bundle_id.clone(),
             app_name: app.name.clone(),
             title: ax_window.and_then(|w| w.title.clone()).or_else(|| {
-                info.get("kCGWindowName")
+                c.info
+                    .get("kCGWindowName")
                     .and_then(|n| n.as_str())
                     .map(str::to_owned)
             }),
-            frame: ax_window.and_then(|w| w.frame).map_or(frame, |f| Rect {
+            frame: ax_window.and_then(|w| w.frame).map_or(c.frame, |f| Rect {
                 x: f.origin.x,
                 y: f.origin.y,
                 width: f.size.width,
                 height: f.size.height,
             }),
             minimized: ax_window.and_then(|w| w.minimized).unwrap_or(false),
-            spaces,
+            spaces: c.spaces,
             element: ax_window.map(|w| w.element.clone()),
         });
     }

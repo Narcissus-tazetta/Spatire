@@ -28,6 +28,8 @@ const PLACEMENT_TOLERANCE: f64 = 24.0;
 const LAUNCH_QUIET: Duration = Duration::from_secs(1);
 /// …or this long has passed in all.
 const LAUNCH_WAIT: Duration = Duration::from_secs(15);
+/// How long an app may take to hide or show, and to draw its windows once shown.
+const HIDDEN_APP_WAIT: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Default, Clone)]
 pub struct RestoreOutcome {
@@ -189,13 +191,44 @@ fn go_to(space: u64) -> Result<(), Reason> {
     Ok(())
 }
 
+/// Measured on macOS 27.2: an app numbers a window for remote tokens only once it has handed it
+/// to some accessibility client, so a window nobody asked about while its desktop was on screen
+/// cannot be reached from another desktop. Showing its desktop lists it in AXWindows.
 fn element_for(window: &LiveWindow) -> Option<CFRetained<AXUIElement>> {
-    window.element.clone().or_else(|| {
+    if let Some(element) = &window.element {
+        return Some(element.clone());
+    }
+    let listed = || {
         ax::windows(window.pid)
             .into_iter()
             .find(|w| w.window_id == Some(window.window_id))
             .map(|w| w.element)
+    };
+    listed().or_else(|| {
+        // Where the window is now, which after a move is not where the inventory found it.
+        let space = *skylight::spaces_for_window(window.window_id).first()?;
+        if skylight::visible_spaces().contains(&space) {
+            return None;
+        }
+        go_to(space).ok()?;
+        listed()
     })
+}
+
+/// Whether the window server draws `window_id` on screen within `timeout`.
+fn wait_until_on_screen(window_id: u32, timeout: Duration) -> bool {
+    let started = Instant::now();
+    while started.elapsed() < timeout {
+        let on_screen = windows::all_window_info().into_iter().any(|w| {
+            w["kCGWindowNumber"].as_u64() == Some(u64::from(window_id))
+                && w["kCGWindowIsOnscreen"].as_bool() == Some(true)
+        });
+        if on_screen {
+            return true;
+        }
+        sleep(Duration::from_millis(50));
+    }
+    false
 }
 
 /// Says which windows the app does list, to tell an app that hides a window from one that
@@ -288,6 +321,17 @@ fn carry_in_mission_control(
     if !skylight::visible_spaces().contains(&source) {
         mission_control::ensure_closed().map_err(|e| Unavailable(e.into()))?;
         go_to(source).map_err(Unavailable)?;
+    }
+    // Measured on macOS 27.2: Mission Control leaves out every window of a hidden app, and
+    // showing the app without bringing it to the front is enough to get them in. `restore`
+    // hides it again at the end.
+    if apps::is_hidden(window.pid) {
+        mission_control::ensure_closed().map_err(|e| Unavailable(e.into()))?;
+        if !apps::set_hidden(window.pid, false, HIDDEN_APP_WAIT)
+            || (!window.minimized && !wait_until_on_screen(window.window_id, HIDDEN_APP_WAIT))
+        {
+            return Err(Unavailable(Reason::AppStayedHidden));
+        }
     }
     // A minimized window has no thumbnail.
     let element = if window.minimized {
@@ -701,6 +745,13 @@ pub fn restore(
         }
     }
     pairs.extend(reopened.iter().map(|(s, t, w)| (s.clone(), *t, w)));
+    // Moving shows a hidden app (Mission Control leaves its windows out, and bringing a window to
+    // the front for a title-bar drag shows its app too).
+    let hidden_before: BTreeSet<(i32, String)> = pairs
+        .iter()
+        .filter(|(_, _, w)| apps::is_hidden(w.pid))
+        .map(|(_, _, w)| (w.pid, w.app_name.clone()))
+        .collect();
 
     let mut moved = vec![false; pairs.len()];
     let mut stuck = vec![false; pairs.len()];
@@ -768,6 +819,11 @@ pub fn restore(
     }
 
     if !dry_run {
+        for (pid, app) in hidden_before {
+            if !apps::is_hidden(pid) && !apps::set_hidden(pid, true, HIDDEN_APP_WAIT) {
+                outcome.problems.push(Problem::StillShown { app });
+            }
+        }
         // Return each display to what it was showing.
         for space in visible_before {
             if skylight::visible_spaces().contains(&space) {

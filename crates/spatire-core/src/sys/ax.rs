@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::sync::Once;
@@ -163,14 +164,26 @@ pub struct RemoteScan {
     pub complete: bool,
 }
 
-/// How long one app's scan may take; a responsive app finishes in about 20 ms (measured on
-/// macOS 27.2 with 1000 ids).
+/// How long one app's scan may take; a responsive app takes about 20 ms for 1000 ids and 1.4 to
+/// 2.3 s for 50000 (measured on macOS 27.2).
 const SCAN_DEADLINE: Duration = Duration::from_secs(2);
 
+/// Element ids every scan covers.
+pub const BASE_ELEMENT_ID: u64 = 1000;
+/// How far a scan goes on while a window it looks for is still missing: well past the highest id
+/// measured in the long-running apps of the machine it was built on (468), and about 1 s of
+/// scanning on macOS 27.2.
+pub const MAX_ELEMENT_ID: u64 = 30_000;
+
 /// Windows found by building AX elements from remote tokens (pid, 0, 'coco', element id), the
-/// technique alt-tab-macos uses to reach windows on other Spaces. Element ids are small integers
-/// assigned per process, so a bounded scan finds them.
-pub fn windows_by_remote_token(pid: i32, max_element_id: u64) -> RemoteScan {
+/// technique alt-tab-macos uses to reach windows on other Spaces.
+///
+/// Measured on macOS 27.2: an app numbers elements in order as accessibility first touches them
+/// and never reuses a number, so a window opened after an app has been driven through
+/// accessibility for long gets a large id (TextEdit passed 1000 after 45 windows were opened,
+/// read and closed). Every scan covers ids below `base`; it goes on up to `max` only while a
+/// window in `wanted` is still missing.
+pub fn windows_by_remote_token(pid: i32, base: u64, max: u64, wanted: &[u32]) -> RemoteScan {
     let Some(create) = private().ax_create_with_remote_token else {
         return RemoteScan {
             windows: Vec::new(),
@@ -186,7 +199,11 @@ pub fn windows_by_remote_token(pid: i32, max_element_id: u64) -> RemoteScan {
     token[4..8].copy_from_slice(&0i32.to_ne_bytes());
     token[8..12].copy_from_slice(&0x636f_636fi32.to_ne_bytes());
     let mut found = Vec::new();
-    for element_id in 0..max_element_id {
+    let mut missing: HashSet<u32> = wanted.iter().copied().collect();
+    for element_id in 0..max {
+        if element_id >= base && missing.is_empty() {
+            break;
+        }
         if started.elapsed() > SCAN_DEADLINE {
             return RemoteScan {
                 windows: found,
@@ -201,7 +218,11 @@ pub fn windows_by_remote_token(pid: i32, max_element_id: u64) -> RemoteScan {
         };
         let element: CFRetained<AXUIElement> = unsafe { CFRetained::from_raw(ptr) };
         if string_attribute(&element, "AXRole").as_deref() == Some("AXWindow") {
-            found.push(describe(element));
+            let window = describe(element);
+            if let Some(id) = window.window_id {
+                missing.remove(&id);
+            }
+            found.push(window);
         }
     }
     RemoteScan {

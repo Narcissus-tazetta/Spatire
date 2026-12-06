@@ -75,6 +75,8 @@ pub enum Reason {
     TurnedFullScreenUndone,
     /// The drop made the window full screen and it could not be taken out again.
     LeftInFullScreen,
+    /// The app is hidden and did not show its windows when asked to.
+    AppStayedHidden,
     Other {
         detail: String,
     },
@@ -144,6 +146,9 @@ impl fmt::Display for Reason {
             Self::LeftInFullScreen => f.write_str(
                 "the drop made the window full screen and it could not be taken out again",
             ),
+            Self::AppStayedHidden => {
+                f.write_str("the app is hidden and did not show its windows when asked to")
+            }
             Self::Other { detail } => f.write_str(detail),
         }
     }
@@ -184,6 +189,7 @@ pub enum Problem {
     CouldNotMove { window: WindowLabel, reason: Reason },
     CouldNotPlace { window: WindowLabel, reason: Reason },
     CouldNotReturn { reason: Reason },
+    StillShown { app: String },
 }
 
 impl fmt::Display for Problem {
@@ -219,6 +225,9 @@ impl fmt::Display for Problem {
             }
             Self::CouldNotReturn { reason } => {
                 write!(f, "could not go back to the starting screen: {reason}")
+            }
+            Self::StillShown { app } => {
+                write!(f, "{app} was hidden before and could not be hidden again")
             }
         }
     }

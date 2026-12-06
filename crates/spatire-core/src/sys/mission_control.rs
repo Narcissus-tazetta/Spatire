@@ -530,10 +530,11 @@ fn leave_full_screen(pid: i32, window_id: u32) -> Reason {
     // The full-screen animation may still be running, and the window refuses until it ends.
     let started = Instant::now();
     while started.elapsed() < Duration::from_secs(4) {
-        let window = ax::windows_by_remote_token(pid, 1000)
-            .windows
-            .into_iter()
-            .find(|w| w.window_id == Some(window_id));
+        let window =
+            ax::windows_by_remote_token(pid, ax::BASE_ELEMENT_ID, ax::MAX_ELEMENT_ID, &[window_id])
+                .windows
+                .into_iter()
+                .find(|w| w.window_id == Some(window_id));
         if let Some(window) = window
             && ax::set_bool(&window.element, "AXFullScreen", false) == AXError::Success
         {

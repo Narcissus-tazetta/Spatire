@@ -23,7 +23,7 @@ Spatire uses only what works with System Integrity Protection enabled:
 
 - Desktops and windows are read from the window server and the Accessibility API.
 - Desktops are added through Mission Control's own "add desktop" button.
-- A window is carried to another desktop the way a person would: Spatire shows the window's desktop, opens Mission Control and drags the window's thumbnail onto the target desktop at the top of the screen. When Mission Control shows no thumbnail for it, Spatire holds the window's title bar and presses the "Switch to Desktop N" shortcut instead. The screen switches desktops and Mission Control opens and closes while this happens; leave the mouse alone until it finishes.
+- A window is carried to another desktop the way a person would: Spatire shows the window's desktop, opens Mission Control and drags the window's thumbnail onto the target desktop at the top of the screen. When Mission Control shows no thumbnail for it, Spatire holds the window's title bar and presses the "Switch to Desktop N" shortcut instead. A hidden app is shown, without coming to the front, while its windows are carried and is hidden again afterwards. The screen switches desktops and Mission Control opens and closes while this happens; leave the mouse alone until it finishes.
 - Window frames are set through the Accessibility API.
 
 The shortcuts reach desktops 1 to 16; windows on later desktops (possible only with several displays, as one display holds at most 16) are reported instead of moved. Full-screen apps are left as they are.

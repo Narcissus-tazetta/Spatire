@@ -1,7 +1,8 @@
 //! Finding and launching apps by bundle id through NSWorkspace.
 
 use std::sync::mpsc;
-use std::time::Duration;
+use std::thread::sleep;
+use std::time::{Duration, Instant};
 
 use block2::RcBlock;
 use objc2_app_kit::{NSRunningApplication, NSWorkspace, NSWorkspaceOpenConfiguration};
@@ -27,6 +28,32 @@ pub fn is_installed(bundle_id: &str) -> bool {
 pub fn finished_launching(pid: i32) -> bool {
     NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
         .is_some_and(|app| app.isFinishedLaunching())
+}
+
+/// Read from a fresh lookup: an NSRunningApplication only updates isHidden when the run loop runs
+/// (measured on macOS 27.2), and the CLI never runs one.
+pub fn is_hidden(pid: i32) -> bool {
+    NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
+        .is_some_and(|app| app.isHidden())
+}
+
+/// Hides or shows the app without bringing it to the front and waits until it has; false when it
+/// did not within `timeout`.
+pub fn set_hidden(pid: i32, hidden: bool, timeout: Duration) -> bool {
+    let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid) else {
+        return false;
+    };
+    // Measured on macOS 27.2: hide and unhide answer NO even when they take effect, so the
+    // answer says nothing and the state is watched instead.
+    let _ = if hidden { app.hide() } else { app.unhide() };
+    let started = Instant::now();
+    while started.elapsed() < timeout {
+        if is_hidden(pid) == hidden {
+            return true;
+        }
+        sleep(Duration::from_millis(50));
+    }
+    false
 }
 
 /// Launches each app without bringing it to the front and returns its pid. All launches are

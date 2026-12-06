@@ -12,7 +12,7 @@ Every probe is a subcommand of the `spatire` CLI (`crates/spatire-cli`). The imp
 | Spaces a window belongs to | `SLSCopySpacesForWindows` (mask 0x7) | Works for windows on every Space. |
 | Windows on all Spaces | `CGWindowListCopyWindowInfo(OptionAll)` | Works, titles included (the CLI ran under a host that has Screen Recording; titles without it are not yet measured). |
 | AX elements of windows on the current Space | `kAXWindowsAttribute` | Works, current Space only (Teams on another Space: none). |
-| AX elements of windows on other Spaces | `_AXUIElementCreateWithRemoteToken`, element ids 0..1000 | Works (Teams' window on another Space found, about 35 ms per app). |
+| AX elements of windows on other Spaces | `_AXUIElementCreateWithRemoteToken`, element ids 0..1000, up to 30000 while a window is missing | Works (Teams' window on another Space found, about 35 ms per app). |
 | Map AX element to window id | `_AXUIElementGetWindow` | Works. |
 | Set window position and size | `AXPosition` / `AXSize` | Works. |
 | Switch the visible Space | `SLSManagedDisplaySetCurrentSpace` | Does not work: the reported current Space changes but the screen keeps showing the old one. |
@@ -58,7 +58,10 @@ Spaces while it runs.
 **Moving a window through Mission Control.** Mission Control shows thumbnails of the windows of
 the desktop on screen only, so the restore first switches to the window's desktop (with Mission
 Control closed: switching while it is open is not relied on) and brings a minimized window back.
-Then, with Mission Control open:
+Mission Control leaves out every window of a hidden app, so a hidden app is shown first, without
+coming to the front, and hidden again at the end of the restore. `NSRunningApplication`'s `hide` and `unhide` answer NO even when
+they take effect, and an instance's `isHidden` changes only when the run loop runs, so the state
+is read from a fresh lookup until it changes. Then, with Mission Control open:
 
 - Find the thumbnail by window id: while Mission Control is open, `CGWindowListCopyWindowInfo`
   reports a window's bounds as its thumbnail's rectangle (within 2 points of the thumbnail's AX
@@ -91,9 +94,12 @@ starts a window drag cannot be told from accessibility: `AXWebArea` and `AXGroup
 while the gaps of VS Code's `AXToolbar` do not, and Electron windows lag 26–30 points behind the
 pointer.
 
-**Apps that hide windows of other desktops.** Calculator lists its window through neither
-`AXWindows` nor the remote-token scan while the window is on a desktop that is not on screen; both
-find it once its desktop is shown.
+**Windows the scan misses.** A window on a desktop that is not on screen is out of `AXWindows`,
+and the remote-token scan reaches it only if the app has numbered it (below). A window no
+accessibility client has asked about yet has no number: one opened by AppleScript and carried
+to another desktop before anything read its app's `AXWindows` was not found by a scan of 50000
+ids, and was found once `AXMainWindow` had handed it out. The restore therefore shows the
+desktop of a window it has no element for and reads `AXWindows` there before placing it.
 
 **Mission Control.** On macOS 27, the WindowManager process (`com.apple.WindowManager`) draws
 Mission Control. The `mc.display` groups are direct children of its application element. The
@@ -114,8 +120,15 @@ window of its own on every desktop.
 **Remote-token elements.** An app answers no element built from a remote token until something
 has read its `AXWindows` through the application element. Reading `AXRole` is not enough. Before
 that, every scan of a freshly launched app comes back empty. The scan therefore reads `AXWindows`
-first. A responsive app's scan of 1000 ids takes about 20 ms, and AX calls are capped at 1 s each
-through the system-wide element's messaging timeout.
+first. An app numbers elements in order as accessibility first touches them and never reuses a
+number; reading the same tree again does not use new numbers. A window opened after an app has
+been driven through accessibility for long gets a large id: TextEdit passed 1000 after 45
+windows were opened, read and closed, and long-running apps here sat at 40 to 468. Every scan
+covers ids below 1000 and goes on up to 30000 only while a window the window server shows for
+that app is still missing; a window not reached by then is saved with its window-server name
+and no minimized state. A responsive app's scan takes about 20 ms for 1000 ids and 1.4 to 2.3 s for 50000; each
+app's scan stops after 2 s, and AX calls are capped at 1 s each through the system-wide
+element's messaging timeout.
 
 **Window ids.** Finder's `id` for a Finder window is its CGWindowID.
 

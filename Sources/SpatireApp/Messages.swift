@@ -67,6 +67,8 @@ extension Reason {
             String(localized: "the drop made the window full screen; it was taken out of full screen again")
         case .leftInFullScreen:
             String(localized: "the drop made the window full screen and it could not be taken out again")
+        case .appStayedHidden:
+            String(localized: "the app is hidden and did not show its windows when asked to")
         case .other(let detail):
             withDetail(String(localized: "an unexpected error occurred"), detail)
         }
@@ -112,6 +114,8 @@ extension Problem {
             String(localized: "Could not place \(window.text): \(reason.text)")
         case .couldNotReturn(let reason):
             String(localized: "Could not go back to the desktop you started on: \(reason.text)")
+        case .stillShown(let app):
+            String(localized: "\(app) was hidden before the restore and could not be hidden again.")
         }
     }
 }

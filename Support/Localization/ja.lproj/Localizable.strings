@@ -70,6 +70,7 @@
 "the window stayed put after being dropped on the desktop" = "デスクトップにドロップしてもウィンドウが移りませんでした";
 "the drop made the window full screen; it was taken out of full screen again" = "ドロップでウィンドウがフルスクリーンになったため、元に戻しました";
 "the drop made the window full screen and it could not be taken out again" = "ドロップでウィンドウがフルスクリーンになり、元に戻せませんでした";
+"the app is hidden and did not show its windows when asked to" = "アプリが隠れていて、ウィンドウを表示できませんでした";
 "an unexpected error occurred" = "予期しないエラーが起きました";
 "Display %@ is not connected." = "ディスプレイ %@ が接続されていません。";
 "%@ was in full screen and was left as is." = "%@はフルスクリーンだったため、そのままにしました。";
@@ -85,6 +86,7 @@
 "Could not move %@: %@" = "%1$@を移動できませんでした：%2$@";
 "Could not place %@: %@" = "%1$@を元の位置に置けませんでした：%2$@";
 "Could not go back to the desktop you started on: %@" = "復元前に表示していたデスクトップに戻れませんでした：%@";
+"%@ was hidden before the restore and could not be hidden again." = "%@ は復元前に隠れていましたが、隠し直せませんでした。";
 "%@ answered too slowly; some of its windows may have been saved without a title." = "%@ の応答が遅く、一部のウィンドウをタイトルなしで保存した可能性があります。";
 "The folders of Finder windows were not saved." = "Finder ウィンドウのフォルダを保存できませんでした。";
 

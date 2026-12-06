@@ -19,7 +19,10 @@ fn main() {
             let pid: i32 = args
                 .get(1)
                 .and_then(|s| s.parse().ok())
-                .expect("usage: ax-windows <pid>");
+                .expect("usage: ax-windows <pid> [max element id]");
+            let max: u64 = args
+                .get(2)
+                .map_or(1000, |s| s.parse().expect("max element id"));
             println!("trusted: {}", ax::is_trusted());
             println!("-- AXWindows");
             for w in ax::windows(pid) {
@@ -27,7 +30,7 @@ fn main() {
             }
             println!("-- remote token scan");
             let started = std::time::Instant::now();
-            let scan = ax::windows_by_remote_token(pid, 1000);
+            let scan = ax::windows_by_remote_token(pid, max, max, &[]);
             for w in &scan.windows {
                 print_ax(w);
             }
@@ -63,11 +66,16 @@ fn main() {
                 arg(&args, 5, usage),
                 arg(&args, 6, usage),
             );
-            let found = ax::windows_by_remote_token(pid, 1000)
-                .windows
-                .into_iter()
-                .find(|c| c.window_id == Some(window))
-                .expect("window not found through AX");
+            let found = ax::windows_by_remote_token(
+                pid,
+                ax::BASE_ELEMENT_ID,
+                ax::MAX_ELEMENT_ID,
+                &[window],
+            )
+            .windows
+            .into_iter()
+            .find(|c| c.window_id == Some(window))
+            .expect("window not found through AX");
             use objc2_core_foundation::{CGPoint, CGSize};
             println!(
                 "size: {:?}",
@@ -269,11 +277,16 @@ fn main() {
             let pid: i32 = arg(&args, 1, usage);
             let window: u32 = arg(&args, 2, usage);
             let minimized: bool = arg(&args, 3, usage);
-            let found = ax::windows_by_remote_token(pid, 1000)
-                .windows
-                .into_iter()
-                .find(|c| c.window_id == Some(window))
-                .expect("window not found through AX");
+            let found = ax::windows_by_remote_token(
+                pid,
+                ax::BASE_ELEMENT_ID,
+                ax::MAX_ELEMENT_ID,
+                &[window],
+            )
+            .windows
+            .into_iter()
+            .find(|c| c.window_id == Some(window))
+            .expect("window not found through AX");
             println!(
                 "{:?}",
                 ax::set_bool(&found.element, "AXMinimized", minimized)
@@ -282,11 +295,16 @@ fn main() {
         "ax-attrs" => {
             let pid: i32 = arg(&args, 1, "ax-attrs <pid> <window-id>");
             let window: u32 = arg(&args, 2, "ax-attrs <pid> <window-id>");
-            let found = ax::windows_by_remote_token(pid, 1000)
-                .windows
-                .into_iter()
-                .find(|c| c.window_id == Some(window))
-                .expect("window not found through AX");
+            let found = ax::windows_by_remote_token(
+                pid,
+                ax::BASE_ELEMENT_ID,
+                ax::MAX_ELEMENT_ID,
+                &[window],
+            )
+            .windows
+            .into_iter()
+            .find(|c| c.window_id == Some(window))
+            .expect("window not found through AX");
             for name in ax::attribute_names(&found.element) {
                 let value = ax::attribute(&found.element, &name)
                     .map(|v| spatire_core::sys::cf::to_json(&v).to_string())
