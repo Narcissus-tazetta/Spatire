@@ -177,19 +177,54 @@ impl fmt::Display for LaunchFailure {
 /// Something a restore could not do.
 #[derive(Debug, Clone, PartialEq, uniffi::Enum)]
 pub enum Problem {
-    DisplayNotConnected { display: u32 },
-    FullScreen { window: WindowLabel },
-    NotLaunched { app: String, reason: LaunchFailure },
-    LaunchTimedOut { seconds: u32 },
-    SlowApp { app: String },
-    FinderUnavailable { detail: String },
-    NotOpen { window: WindowLabel },
-    FolderGone { window: WindowLabel, path: String },
-    CouldNotReopen { window: WindowLabel, reason: Reason },
-    CouldNotMove { window: WindowLabel, reason: Reason },
-    CouldNotPlace { window: WindowLabel, reason: Reason },
-    CouldNotReturn { reason: Reason },
-    StillShown { app: String },
+    DisplayNotConnected {
+        display: u32,
+    },
+    FullScreen {
+        window: WindowLabel,
+    },
+    /// Saved on a desktop but in full screen now: someone put it there since the save.
+    NowFullScreen {
+        window: WindowLabel,
+    },
+    NotLaunched {
+        app: String,
+        reason: LaunchFailure,
+    },
+    LaunchTimedOut {
+        seconds: u32,
+    },
+    SlowApp {
+        app: String,
+    },
+    FinderUnavailable {
+        detail: String,
+    },
+    NotOpen {
+        window: WindowLabel,
+    },
+    FolderGone {
+        window: WindowLabel,
+        path: String,
+    },
+    CouldNotReopen {
+        window: WindowLabel,
+        reason: Reason,
+    },
+    CouldNotMove {
+        window: WindowLabel,
+        reason: Reason,
+    },
+    CouldNotPlace {
+        window: WindowLabel,
+        reason: Reason,
+    },
+    CouldNotReturn {
+        reason: Reason,
+    },
+    StillShown {
+        app: String,
+    },
 }
 
 impl fmt::Display for Problem {
@@ -199,6 +234,9 @@ impl fmt::Display for Problem {
                 write!(f, "display {display} is not connected")
             }
             Self::FullScreen { window } => write!(f, "{window} was in full screen; left as is"),
+            Self::NowFullScreen { window } => {
+                write!(f, "{window} is in full screen now; left as is")
+            }
             Self::NotLaunched { app, reason } => write!(f, "{app} was not launched: {reason}"),
             Self::LaunchTimedOut { seconds } => write!(
                 f,
@@ -210,7 +248,7 @@ impl fmt::Display for Problem {
             ),
             Self::FinderUnavailable { detail } => write!(
                 f,
-                "could not ask Finder which folders its windows show ({detail}); Finder windows were matched by title only"
+                "could not ask Finder which folders its windows show ({detail}); Finder windows were matched by title only and closed ones were not reopened"
             ),
             Self::NotOpen { window } => write!(f, "{window} is not open"),
             Self::FolderGone { window, path } => {

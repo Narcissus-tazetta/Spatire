@@ -10,7 +10,7 @@ use objc2_foundation::{NSError, NSString};
 
 use crate::report::LaunchFailure;
 
-/// How long to wait for NSWorkspace to report that a launch started.
+/// How long to wait for NSWorkspace to report that the launches started, for all apps together.
 const LAUNCH_TIMEOUT: Duration = Duration::from_secs(15);
 
 pub fn is_running(bundle_id: &str) -> bool {
@@ -28,6 +28,12 @@ pub fn is_installed(bundle_id: &str) -> bool {
 pub fn finished_launching(pid: i32) -> bool {
     NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
         .is_some_and(|app| app.isFinishedLaunching())
+}
+
+/// Whether the process is still starting up; false once it has finished launching or has quit.
+pub fn still_launching(pid: i32) -> bool {
+    NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
+        .is_some_and(|app| !app.isTerminated() && !app.isFinishedLaunching())
 }
 
 /// Read from a fresh lookup: an NSRunningApplication only updates isHidden when the run loop runs
@@ -94,10 +100,13 @@ pub fn launch_all(bundle_ids: &[String]) -> Vec<Result<i32, LaunchFailure>> {
                 Ok(rx)
             })
             .collect();
+    // One deadline for all: the launches run side by side, so waiting for each in turn must not
+    // add up their timeouts.
+    let deadline = Instant::now() + LAUNCH_TIMEOUT;
     pending
         .into_iter()
         .map(|rx| {
-            rx?.recv_timeout(LAUNCH_TIMEOUT)
+            rx?.recv_timeout(deadline.saturating_duration_since(Instant::now()))
                 .map_err(|_| LaunchFailure::DidNotStart)?
         })
         .collect()

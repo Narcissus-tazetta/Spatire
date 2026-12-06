@@ -2,8 +2,17 @@ import SwiftUI
 
 @main
 struct SpatireApp: App {
-    @State private var model = AppModel()
-    @State private var updates = UpdateService()
+    @State private var model: AppModel
+    @State private var updates: UpdateService
+
+    init() {
+        let model = AppModel()
+        let updates = UpdateService()
+        updates.isBusy = { [unowned model] in model.activity != .idle }
+        model.onIdle = { [unowned updates] in updates.becameIdle() }
+        _model = State(initialValue: model)
+        _updates = State(initialValue: updates)
+    }
 
     var body: some Scene {
         MenuBarExtra {

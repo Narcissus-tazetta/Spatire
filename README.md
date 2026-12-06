@@ -15,7 +15,7 @@ Spatire never quits an app.
 
 Spatire does not reorder desktops: macOS offers no way to move one. While "Automatically rearrange Spaces based on most recent use" (System Settings → Desktop & Dock) is on, macOS moves a desktop next to the current one whenever you switch to an app on it, so the order drifts after a save. When that setting is on, saving offers to turn it off; the Dock restarts and desktops and windows stay as they are.
 
-A saved window is recognized by its title, or by its window id while the Mac has not restarted since the save (so a renamed window is still found). When an app has exactly one unrecognized window saved and one open, they are taken to be the same; with more, nothing is guessed and the saved windows are reported as not found. Several windows with the same title are paired by nearest position. A Finder window is only ever paired with a window showing the same folder.
+A saved window is recognized by its title, or by its window id while the Mac has not restarted since the save (so a renamed window is still found). When an app has exactly one unrecognized window saved and one open, they are taken to be the same; with more, nothing is guessed and the saved windows are reported as not found. Several windows with the same title are paired by nearest position. A Finder window is only ever paired with a window showing the same folder; when Finder cannot say which folders its windows show, only by title, and closed Finder windows are not reopened.
 
 ## How it works
 

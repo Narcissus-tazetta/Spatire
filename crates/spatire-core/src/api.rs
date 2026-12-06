@@ -8,6 +8,7 @@ use objc2_core_foundation::{CFBoolean, CFDictionary};
 use crate::error::SpatireError;
 use crate::model::Snapshot;
 use crate::report::{Problem, SaveWarning};
+use crate::sys::private::private;
 use crate::sys::{ax, dock_prefs, mission_control};
 use crate::{capture, restore, store};
 
@@ -41,6 +42,18 @@ pub struct RestoreReport {
     pub planned: Vec<String>,
 }
 
+/// Checked before anything is read or changed, so a later call cannot stop halfway.
+fn require_system_functions() -> Result<(), SpatireError> {
+    let missing = private().missing_required();
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(SpatireError::SystemFunctionsMissing {
+            names: missing.join(", "),
+        })
+    }
+}
+
 fn summary(snapshot: &Snapshot, warnings: Vec<SaveWarning>) -> SaveSummary {
     SaveSummary {
         saved_at: snapshot.saved_at,
@@ -69,6 +82,7 @@ pub fn request_accessibility() -> bool {
 #[uniffi::export]
 pub fn save_current_layout() -> Result<SaveSummary, SpatireError> {
     let _busy = busy();
+    require_system_functions()?;
     // Without accessibility the windows of other desktops cannot be told apart from helper
     // windows, so a save would be silently incomplete.
     if !ax::is_trusted() {
@@ -77,7 +91,7 @@ pub fn save_current_layout() -> Result<SaveSummary, SpatireError> {
     // Frames read while Mission Control is open are its thumbnails, not the windows.
     mission_control::ensure_closed()
         .map_err(|detail| SpatireError::MissionControlStuck { detail })?;
-    let captured = capture::capture();
+    let captured = capture::capture()?;
     store::save(&captured.snapshot, &store::default_path())?;
     Ok(summary(&captured.snapshot, captured.warnings))
 }
@@ -107,6 +121,7 @@ pub fn restore_saved_layout(
     launch_apps: bool,
 ) -> Result<RestoreReport, SpatireError> {
     let _busy = busy();
+    require_system_functions()?;
     let snapshot = store::load(&store::default_path())?;
     let outcome = restore::restore(&snapshot, dry_run, reopen_finder_windows, launch_apps)?;
     Ok(RestoreReport {

@@ -16,7 +16,15 @@ final class AppModel {
         case unreadable
     }
 
-    private(set) var activity = Activity.idle
+    private(set) var activity = Activity.idle {
+        didSet {
+            if activity == .idle && oldValue != .idle {
+                onIdle?()
+            }
+        }
+    }
+    /// Called each time a save, restore or Dock change has finished.
+    @ObservationIgnored var onIdle: (() -> Void)?
     private(set) var savedLayout = SavedLayout.unknown
     private(set) var isTrusted: Bool
     private(set) var launchesAtLogin: Bool
@@ -28,6 +36,7 @@ final class AppModel {
     }
 
     @ObservationIgnored private var trustWatch: Task<Void, Never>?
+    @ObservationIgnored private var approvalWatch: Task<Void, Never>?
 
     private static let reopenFinderWindowsKey = "reopenFinderWindows"
     private static let launchClosedAppsKey = "launchClosedApps"
@@ -170,7 +179,28 @@ final class AppModel {
                 title: String(localized: "Launch at login could not be changed"),
                 message: error.localizedDescription)
         }
+        refreshLaunchAtLogin()
+        if LoginItem.awaitsApproval {
+            watchLoginItemApproval()
+        }
+    }
+
+    /// Login items can be changed in System Settings while Spatire runs.
+    func refreshLaunchAtLogin() {
         launchesAtLogin = LoginItem.isEnabled
+    }
+
+    /// The approval happens in System Settings, which sends no notification; check until the
+    /// item is no longer waiting for it.
+    private func watchLoginItemApproval() {
+        guard approvalWatch == nil else { return }
+        approvalWatch = Task {
+            while !Task.isCancelled && LoginItem.awaitsApproval {
+                try? await Task.sleep(for: .seconds(1.5))
+            }
+            refreshLaunchAtLogin()
+            approvalWatch = nil
+        }
     }
 
     /// Accessibility is granted in System Settings while Spatire keeps running; there is no
@@ -206,6 +236,12 @@ final class AppModel {
             if open {
                 NSWorkspace.shared.open(Self.accessibilitySettings)
             }
+        case .SystemFunctionsMissing(let names):
+            Alert.show(
+                title: String(localized: "Spatire does not work on this version of macOS"),
+                message: withDetail(
+                    String(localized: "A macOS update removed functions Spatire needs. Check for a newer Spatire."),
+                    names))
         case .NothingSaved:
             savedLayout = .none
             Alert.show(
@@ -220,6 +256,10 @@ final class AppModel {
             Alert.show(
                 title: String(localized: "The layout could not be saved"),
                 message: withDetail(path, detail))
+        case .LayoutUnreadable(let detail):
+            Alert.show(
+                title: String(localized: "The current desktops and windows could not be read"),
+                message: withDetail(String(localized: "Try again in a moment."), detail))
         case .MissionControlStuck(let detail):
             Alert.show(
                 title: String(localized: "Mission Control did not close"),

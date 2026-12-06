@@ -1,5 +1,6 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::error::SpatireError;
 use crate::inventory::live_windows;
 use crate::model::{
     DisplaySnapshot, SNAPSHOT_VERSION, Snapshot, SpaceKind, SpaceSnapshot, WindowSnapshot,
@@ -14,9 +15,9 @@ pub struct Capture {
     pub warnings: Vec<SaveWarning>,
 }
 
-pub fn capture() -> Capture {
+pub fn capture() -> Result<Capture, SpatireError> {
     let mut warnings = Vec::new();
-    let inventory = live_windows();
+    let inventory = live_windows()?;
     warnings.extend(
         inventory
             .slow_apps
@@ -35,7 +36,7 @@ pub fn capture() -> Capture {
         }
     };
 
-    let displays = skylight::displays()
+    let displays: Vec<DisplaySnapshot> = skylight::displays()
         .into_iter()
         .map(|display| DisplaySnapshot {
             uuid: display.display.clone(),
@@ -71,13 +72,17 @@ pub fn capture() -> Capture {
     let saved_at = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);
-    Capture {
-        snapshot: Snapshot {
-            version: SNAPSHOT_VERSION,
-            saved_at,
-            boot_time: boot::boot_time(),
-            displays,
-        },
-        warnings,
+    let snapshot = Snapshot {
+        version: SNAPSHOT_VERSION,
+        saved_at,
+        boot_time: boot::boot_time(),
+        displays,
+    };
+    // Every display has at least one desktop, so none means the window server did not answer.
+    if snapshot.desktop_count() == 0 {
+        return Err(SpatireError::LayoutUnreadable {
+            detail: "the window server listed no desktops".into(),
+        });
     }
+    Ok(Capture { snapshot, warnings })
 }

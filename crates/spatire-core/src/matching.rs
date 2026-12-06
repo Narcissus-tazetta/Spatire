@@ -87,7 +87,8 @@ pub fn map_spaces(saved: &[SpaceSnapshot], live: &[LiveSpace]) -> SpaceMapping {
 /// The folder a live window shows, as far as Finder could tell.
 #[derive(Debug, Clone, PartialEq)]
 pub enum LiveFolder {
-    /// Not a Finder window, or Finder could not be asked.
+    /// Not a Finder window, or Finder could not say (it could not be asked, or left the window
+    /// out of its answer).
     Unknown,
     /// None for places without a folder (Recents, AirDrop, …).
     Known(Option<String>),
@@ -104,10 +105,13 @@ pub struct LiveWindow {
 
 /// A Finder window saved on a folder is only ever the window showing that folder: one showing
 /// another folder is someone's current work and is left alone, and the saved one is reopened.
-fn same_folder(saved: &WindowSnapshot, live: &LiveWindow) -> bool {
+/// When Finder could not say which folder a window shows, only a matching title (the folder's
+/// name) may stand in for it, which `unknown_ok` allows.
+fn same_folder(saved: &WindowSnapshot, live: &LiveWindow, unknown_ok: bool) -> bool {
     match (&saved.finder_path, &live.folder) {
         (Some(path), LiveFolder::Known(shown)) => shown.as_deref() == Some(path.as_str()),
-        _ => true,
+        (Some(_), LiveFolder::Unknown) => unknown_ok,
+        (None, _) => true,
     }
 }
 
@@ -122,7 +126,9 @@ fn same_folder(saved: &WindowSnapshot, live: &LiveWindow) -> bool {
 ///    With more, a nearby frame says nothing about identity, and guessing would move a
 ///    different document; those windows stay unmatched and are reported.
 ///
-/// Every rule also requires [`same_folder`].
+/// Rule 1 needs a non-empty title: two untitled windows of one app say nothing about each other
+/// across a restart. Every rule also requires [`same_folder`]; only rule 3 accepts a Finder window
+/// whose folder is unknown.
 pub fn match_windows(
     saved: &[&WindowSnapshot],
     live: &[LiveWindow],
@@ -134,6 +140,7 @@ pub fn match_windows(
     // Settles the closest qualifying pairs first, so one window does not take a live window
     // another saved window fits better.
     let mut assign = |pick: &dyn Fn(&WindowSnapshot, &LiveWindow) -> bool,
+                      unknown_folder_ok: bool,
                       result: &mut Vec<Option<usize>>| {
         let mut pairs: Vec<(f64, usize, usize)> = Vec::new();
         for (s, saved_window) in saved.iter().enumerate() {
@@ -143,7 +150,7 @@ pub fn match_windows(
             for (l, live_window) in live.iter().enumerate() {
                 if !used[l]
                     && live_window.bundle_id == saved_window.bundle_id
-                    && same_folder(saved_window, live_window)
+                    && same_folder(saved_window, live_window, unknown_folder_ok)
                     && pick(saved_window, live_window)
                 {
                     pairs.push((saved_window.frame.distance(&live_window.frame), s, l));
@@ -158,17 +165,18 @@ pub fn match_windows(
             }
         }
     };
+    let same_title = |s: &WindowSnapshot, l: &LiveWindow| {
+        s.title.as_deref().is_some_and(|t| !t.is_empty()) && s.title == l.title
+    };
     assign(
-        &|s, l| s.window_id == l.window_id && s.title == l.title,
+        &|s, l| s.window_id == l.window_id && same_title(s, l),
+        false,
         &mut result,
     );
     if same_boot {
-        assign(&|s, l| s.window_id == l.window_id, &mut result);
+        assign(&|s, l| s.window_id == l.window_id, false, &mut result);
     }
-    assign(
-        &|s, l| s.title.as_deref().is_some_and(|t| !t.is_empty()) && s.title == l.title,
-        &mut result,
-    );
+    assign(&same_title, true, &mut result);
 
     let unmatched_saved: Vec<usize> = (0..saved.len()).filter(|&s| result[s].is_none()).collect();
     for &s in &unmatched_saved {
@@ -179,7 +187,7 @@ pub fn match_windows(
             .count();
         let free_live: Vec<usize> = (0..live.len())
             .filter(|&l| {
-                !used[l] && live[l].bundle_id == *bundle && same_folder(saved[s], &live[l])
+                !used[l] && live[l].bundle_id == *bundle && same_folder(saved[s], &live[l], false)
             })
             .collect();
         if same_app_saved == 1
@@ -508,15 +516,51 @@ mod tests {
     }
 
     #[test]
-    fn finder_windows_pair_as_before_when_folders_are_unknown() {
+    fn a_finder_window_of_unknown_folder_pairs_only_by_title() {
         let saved = [saved_finder(1, "/a/")];
+        let titled = |id: u32, title: &str| LiveWindow {
+            title: Some(title.into()),
+            ..live_finder(id, LiveFolder::Unknown)
+        };
+        // Neither the same id nor being the lone window proves it still shows the folder.
+        for same_boot in [true, false] {
+            assert_eq!(
+                match_windows(
+                    &saved.iter().collect::<Vec<_>>(),
+                    &[titled(1, "b")],
+                    same_boot
+                ),
+                vec![None]
+            );
+        }
         assert_eq!(
             match_windows(
                 &saved.iter().collect::<Vec<_>>(),
-                &[live_finder(9, LiveFolder::Unknown)],
+                &[titled(9, "b"), titled(8, "/a/")],
                 false
             ),
-            vec![Some(0)]
+            vec![Some(1)]
+        );
+    }
+
+    #[test]
+    fn untitled_windows_do_not_pair_by_id_across_a_restart() {
+        let saved = [
+            saved_window("app", 10, None, 0.0),
+            saved_window("app", 11, None, 0.0),
+        ];
+        let live = [
+            live_window("app", 10, None, 0.0),
+            live_window("app", 12, None, 0.0),
+        ];
+        assert_eq!(
+            match_windows(&saved.iter().collect::<Vec<_>>(), &live, false),
+            vec![None, None]
+        );
+        // Within one boot the id holds, and the one window left on each side then pairs up.
+        assert_eq!(
+            match_windows(&saved.iter().collect::<Vec<_>>(), &live, true),
+            vec![Some(0), Some(1)]
         );
     }
 }

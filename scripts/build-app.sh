@@ -78,6 +78,7 @@ printf 'APPL????' > "$APP/Contents/PkgInfo"
 # Icon Composer's .icon compiles only through actool: Assets.car holds the Liquid Glass icon,
 # AppIcon.icns the flat fallback Finder and the DMG use.
 ICON_TMP="$(mktemp -d)"
+trap 'rm -rf "$ICON_TMP"' EXIT
 xcrun actool Support/AppIcon.icon --compile "$ICON_TMP" --platform macosx --minimum-deployment-target 26.0 \
   --app-icon AppIcon --output-partial-info-plist "$ICON_TMP/partial.plist" > /dev/null
 cp "$ICON_TMP/AppIcon.icns" "$ICON_TMP/Assets.car" "$APP/Contents/Resources/"

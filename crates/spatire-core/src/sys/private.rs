@@ -214,6 +214,25 @@ impl Private {
         ]
     }
 
+    /// Functions saving and restoring cannot do without; the rest degrade on their own.
+    pub fn missing_required(&self) -> Vec<&'static str> {
+        [
+            ("SLSMainConnectionID", self.main_connection_id.is_some()),
+            (
+                "SLSCopyManagedDisplaySpaces",
+                self.copy_managed_display_spaces.is_some(),
+            ),
+            (
+                "SLSCopySpacesForWindows",
+                self.copy_spaces_for_windows.is_some(),
+            ),
+        ]
+        .into_iter()
+        .filter(|(_, present)| !present)
+        .map(|(name, _)| name)
+        .collect()
+    }
+
     /// The window server connection of this process. Required by every SkyLight call.
     pub fn connection(&self) -> ConnectionId {
         let f = self

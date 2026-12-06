@@ -74,12 +74,13 @@
 "an unexpected error occurred" = "予期しないエラーが起きました";
 "Display %@ is not connected." = "ディスプレイ %@ が接続されていません。";
 "%@ was in full screen and was left as is." = "%@はフルスクリーンだったため、そのままにしました。";
+"%@ is in full screen now and was left as is." = "%@は今フルスクリーンになっているため、そのままにしました。";
 "%@ was not launched because it is not installed." = "%@ はインストールされていないため、起動しませんでした。";
 "%@ did not start in time." = "%@ が時間内に起動しませんでした。";
 "%@ could not be launched." = "%@ を起動できませんでした。";
 "Launched apps were still opening windows after %@ seconds; later windows were not restored." = "起動したアプリが %@ 秒たってもウィンドウを開き続けていたため、それ以降のウィンドウは復元していません。";
 "%@ answered too slowly; some of its windows may not have been found." = "%@ の応答が遅く、一部のウィンドウを見つけられなかった可能性があります。";
-"Finder could not tell which folders its windows show, so Finder windows were matched by title only." = "Finder から各ウィンドウのフォルダを取得できなかったため、Finder のウィンドウはタイトルだけで照合しました。";
+"Finder could not tell which folders its windows show, so Finder windows were matched by title only and closed ones were not reopened." = "Finder から各ウィンドウのフォルダを取得できなかったため、Finder のウィンドウはタイトルだけで照合し、閉じていたものは開き直していません。";
 "%@ is not open." = "%@が開いていません。";
 "%@ was not reopened because %@ no longer exists." = "%2$@ がもうないため、%1$@を開き直しませんでした。";
 "Could not reopen %@: %@" = "%1$@を開き直せませんでした：%2$@";
@@ -91,6 +92,10 @@
 "The folders of Finder windows were not saved." = "Finder ウィンドウのフォルダを保存できませんでした。";
 
 /* Errors */
+"Spatire does not work on this version of macOS" = "この macOS では Spatire が動きません";
+"A macOS update removed functions Spatire needs. Check for a newer Spatire." = "macOS の更新で、Spatire が使う機能がなくなりました。新しい版の Spatire があるか確認してください。";
+"The current desktops and windows could not be read" = "現在のデスクトップとウィンドウを読み取れませんでした";
+"Try again in a moment." = "少し待ってから、もう一度お試しください。";
 "Mission Control did not close" = "Mission Control が閉じませんでした";
 "Close Mission Control, then try again." = "Mission Control を閉じてから、もう一度お試しください。";
 "Desktops could not be added" = "デスクトップを追加できませんでした";

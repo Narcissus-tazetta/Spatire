@@ -2,6 +2,8 @@
 //! window shows (AXDocument has no value, measured on macOS 27.2.1), so the folder and bounds
 //! come from Finder's scripting interface. Needs the Automation permission for Finder.
 
+use std::sync::{Mutex, PoisonError};
+
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{AnyThread, msg_send};
@@ -20,31 +22,30 @@ pub struct FinderWindow {
     pub collapsed: bool,
 }
 
-// Measured on macOS 27.2.1: inside the tell block `tab` resolves to Finder's tab class, and
-// properties read through `repeat with w in (every Finder window)` fail with -1731 "Unknown
-// object type"; windows are therefore addressed by index and separators bound outside.
+// Measured on macOS 27.2.1: properties read through `repeat with w in (every Finder window)` fail
+// with -1731 "Unknown object type", so windows are addressed by index. The answer is a list of
+// lists rather than text, so no character in a folder or window name can break it apart.
 const LIST_SCRIPT: &str = r#"
-set sep to character id 9
-set eol to character id 10
-set out to ""
+set out to {}
 tell application "Finder"
     repeat with i from 1 to (count of Finder windows)
         set w to Finder window i
-        set wid to id of w
-        set wname to name of w
         set p to ""
         try
             set p to POSIX path of (target of w as alias)
         end try
-        set b to bounds of w
-        set c to collapsed of w
-        set out to out & (wid as text) & sep & wname & sep & p & sep & ((item 1 of b) as text) & "," & ((item 2 of b) as text) & "," & ((item 3 of b) as text) & "," & ((item 4 of b) as text) & sep & (c as text) & eol
+        set end of out to {id of w, name of w, p, bounds of w, collapsed of w}
     end repeat
 end tell
 return out
 "#;
 
-pub fn run(source: &str) -> Result<Option<String>, String> {
+/// Measured: scripts run from two threads at once come back with empty lists.
+static SCRIPTING: Mutex<()> = Mutex::new(());
+
+fn execute(source: &str) -> Result<Retained<NSAppleEventDescriptor>, String> {
+    // Guards no data, so a panic while it was held leaves nothing inconsistent behind.
+    let _one_at_a_time = SCRIPTING.lock().unwrap_or_else(PoisonError::into_inner);
     let script = NSAppleScript::initWithSource(NSAppleScript::alloc(), &NSString::from_str(source))
         .ok_or("NSAppleScript rejected the source")?;
     let mut error: Option<Retained<NSDictionary<NSString, AnyObject>>> = None;
@@ -52,10 +53,11 @@ pub fn run(source: &str) -> Result<Option<String>, String> {
     // returns nil when the script fails (for example when Automation access is denied).
     let result: Option<Retained<NSAppleEventDescriptor>> =
         unsafe { msg_send![&*script, executeAndReturnError: &mut error] };
-    match result {
-        Some(result) => Ok(result.stringValue().map(|s| s.to_string())),
-        None => Err(error.map_or_else(|| "script failed".to_owned(), |e| describe_error(&e))),
-    }
+    result.ok_or_else(|| error.map_or_else(|| "script failed".to_owned(), |e| describe_error(&e)))
+}
+
+pub fn run(source: &str) -> Result<Option<String>, String> {
+    Ok(execute(source)?.stringValue().map(|s| s.to_string()))
 }
 
 /// "-1743: Not authorized to send Apple events to Finder." from NSAppleScript's error info.
@@ -76,34 +78,56 @@ fn describe_error(info: &NSDictionary<NSString, AnyObject>) -> String {
 }
 
 pub fn windows() -> Result<Vec<FinderWindow>, String> {
-    let output = run(LIST_SCRIPT)?.unwrap_or_default();
-    Ok(output
-        .lines()
-        .filter(|l| !l.is_empty())
-        .filter_map(parse_line)
+    let list = execute(LIST_SCRIPT)?;
+    // AppleScript lists are 1-based.
+    Ok((1..=list.numberOfItems())
+        .filter_map(|i| list.descriptorAtIndex(i))
+        .filter_map(|item| parse_window(&item))
         .collect())
 }
 
-fn parse_line(line: &str) -> Option<FinderWindow> {
-    let fields: Vec<&str> = line.split('\t').collect();
-    let [id, name, path, bounds, collapsed] = fields.as_slice() else {
+/// One `{id, name, path, bounds, collapsed}` entry of LIST_SCRIPT's answer.
+fn parse_window(item: &NSAppleEventDescriptor) -> Option<FinderWindow> {
+    if item.numberOfItems() != 5 {
         return None;
-    };
-    let numbers: Vec<f64> = bounds
-        .split(',')
-        .filter_map(|n| n.trim().parse().ok())
-        .collect();
+    }
+    let field = |i: isize| item.descriptorAtIndex(i);
+    let text = |i: isize| field(i)?.stringValue().map(|s| s.to_string());
+    let bounds = field(4)?;
+    let bounds: [f64; 4] = (1..=4)
+        .map(|i| {
+            bounds
+                .descriptorAtIndex(i)
+                .map(|n| f64::from(n.int32Value()))
+        })
+        .collect::<Option<Vec<_>>>()?
+        .try_into()
+        .ok()?;
+    let path = text(3)?;
     Some(FinderWindow {
-        finder_id: id.parse().ok()?,
-        name: (*name).to_owned(),
-        path: (!path.is_empty()).then(|| (*path).to_owned()),
-        bounds: numbers.try_into().ok()?,
-        collapsed: *collapsed == "true",
+        finder_id: i64::from(field(1)?.int32Value()),
+        name: text(2)?,
+        path: (!path.is_empty()).then_some(path),
+        bounds,
+        collapsed: field(5)?.booleanValue() != 0,
     })
 }
 
+/// An AppleScript string literal; AppleScript reads \t, \n and \r inside one as those characters.
 fn quote(s: &str) -> String {
-    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 /// Opens a new Finder window on `path` and returns its CGWindowID. The window appears on the
@@ -124,19 +148,33 @@ pub fn open_window(path: &str) -> Result<u32, String> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn parses_a_listed_window() {
-        let w = parse_line("42\tPictures\t/Users/me/Pictures/\t547,425,1467,861\tfalse").unwrap();
-        assert_eq!(w.finder_id, 42);
-        assert_eq!(w.path.as_deref(), Some("/Users/me/Pictures/"));
-        assert_eq!(w.bounds, [547.0, 425.0, 1467.0, 861.0]);
-        assert!(!w.collapsed);
+    fn parse_all(source: &str) -> Vec<Option<FinderWindow>> {
+        let list = execute(source).unwrap();
+        (1..=list.numberOfItems())
+            .map(|i| parse_window(&list.descriptorAtIndex(i).unwrap()))
+            .collect()
     }
 
     #[test]
-    fn a_window_without_a_folder_has_no_path() {
-        let w = parse_line("7\tRecents\t\t0,0,100,100\ttrue").unwrap();
+    fn parses_listed_windows_whatever_their_names_hold() {
+        let windows = parse_all(
+            r#"return {{42, "Pic" & tab & "tures", "/a" & linefeed & "b/", {547, 425, 1467, 861}, false}, {7, "Recents", "", {0, 0, 100, 100}, true}}"#,
+        );
+        let w = windows[0].as_ref().unwrap();
+        assert_eq!(w.finder_id, 42);
+        assert_eq!(w.name, "Pic\ttures");
+        assert_eq!(w.path.as_deref(), Some("/a\nb/"));
+        assert_eq!(w.bounds, [547.0, 425.0, 1467.0, 861.0]);
+        assert!(!w.collapsed);
+        let w = windows[1].as_ref().unwrap();
         assert_eq!(w.path, None);
         assert!(w.collapsed);
+    }
+
+    #[test]
+    fn a_quoted_path_reads_back_unchanged() {
+        let path = "/a \"b\" \\c\td\ne\rf/";
+        let back = run(&format!("return {}", quote(path))).unwrap();
+        assert_eq!(back.as_deref(), Some(path));
     }
 }

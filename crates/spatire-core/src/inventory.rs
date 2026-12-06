@@ -7,6 +7,7 @@ use objc2_app_kit::{NSApplicationActivationPolicy, NSRunningApplication};
 use objc2_application_services::AXUIElement;
 use objc2_core_foundation::CFRetained;
 
+use crate::error::SpatireError;
 use crate::model::Rect;
 use crate::sys::{ax, skylight, windows};
 
@@ -87,6 +88,11 @@ fn ax_windows(pid: i32, wanted: &[u32]) -> (HashMap<u32, ax::AxWindow>, bool) {
         .copied()
         .filter(|id| !found.contains_key(id))
         .collect();
+    // Windows not wanted are dropped when accessibility does not list them, so a scan for them
+    // would change nothing.
+    if missing.is_empty() {
+        return (found, true);
+    }
     let scan = ax::windows_by_remote_token(pid, ax::BASE_ELEMENT_ID, ax::MAX_ELEMENT_ID, &missing);
     for w in scan.windows {
         if let Some(id) = w.window_id {
@@ -112,8 +118,11 @@ struct Candidate {
 }
 
 /// Ordinary app windows on every Space, front to back.
-pub fn live_windows() -> Inventory {
-    let infos: Vec<serde_json::Value> = windows::all_window_info()
+pub fn live_windows() -> Result<Inventory, SpatireError> {
+    let infos: Vec<serde_json::Value> = windows::window_info()
+        .ok_or_else(|| SpatireError::LayoutUnreadable {
+            detail: "the window server returned no window list".into(),
+        })?
         .into_iter()
         .filter(|w| w["kCGWindowLayer"].as_i64() == Some(0))
         .collect();
@@ -224,8 +233,8 @@ pub fn live_windows() -> Inventory {
             element: ax_window.map(|w| w.element.clone()),
         });
     }
-    Inventory {
+    Ok(Inventory {
         windows: result,
         slow_apps,
-    }
+    })
 }

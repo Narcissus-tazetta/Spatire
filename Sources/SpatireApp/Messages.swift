@@ -82,6 +82,8 @@ extension Problem {
             String(localized: "Display \(number(display)) is not connected.")
         case .fullScreen(let window):
             String(localized: "\(window.text) was in full screen and was left as is.")
+        case .nowFullScreen(let window):
+            String(localized: "\(window.text) is in full screen now and was left as is.")
         case .notLaunched(let app, .notInstalled):
             String(localized: "\(app) was not launched because it is not installed.")
         case .notLaunched(let app, .didNotStart):
@@ -99,7 +101,7 @@ extension Problem {
             withDetail(
                 String(
                     localized:
-                        "Finder could not tell which folders its windows show, so Finder windows were matched by title only."
+                        "Finder could not tell which folders its windows show, so Finder windows were matched by title only and closed ones were not reopened."
                 ),
                 detail)
         case .notOpen(let window):

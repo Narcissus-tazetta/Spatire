@@ -37,6 +37,7 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
+        .onAppear(perform: model.refreshLaunchAtLogin)
         .frame(width: 420)
         .fixedSize(horizontal: false, vertical: true)
     }

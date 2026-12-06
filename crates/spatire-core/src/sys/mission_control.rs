@@ -197,9 +197,10 @@ pub fn add_desktops(display_id: Option<u32>, count: usize) -> Result<(), String>
         Ok(())
     })();
     // Let Mission Control finish adding the desktop before the close animation starts. Closed
-    // even when it was open before: the caller reads window frames next.
+    // even when it was open before: the caller reads window frames next. Not toggled blindly:
+    // the person may have closed it already, and toggling would open it again.
     sleep(Duration::from_millis(300));
-    result.and(close())
+    result.and(ensure_closed())
 }
 
 /// Removes desktop `space` if it is a desktop holding no app window and not on screen. Everything
@@ -223,7 +224,9 @@ pub fn remove_desktop(display_id: Option<u32>, space: u64) -> Result<(), String>
             return Err(format!("Space {space} is on screen; switch away first"));
         }
         let drawer = pid_of("com.apple.WindowManager").map(i64::from);
-        let held: Vec<String> = windows::all_window_info()
+        // No list must not read as "no windows here".
+        let held: Vec<String> = windows::window_info()
+            .ok_or("the window server returned no window list")?
             .iter()
             // Each desktop owns a Window Server menu bar window, and while Mission Control is
             // open WindowManager puts a layer-0 window of its own on each; only app windows count.
@@ -270,7 +273,7 @@ pub fn remove_desktop(display_id: Option<u32>, space: u64) -> Result<(), String>
         Ok(())
     })();
     sleep(Duration::from_millis(300));
-    result.and(close())
+    result.and(ensure_closed())
 }
 
 /// Opens Mission Control and waits until its accessibility tree and the thumbnails' frames are
@@ -522,10 +525,13 @@ fn leave_full_screen(pid: i32, window_id: u32) -> Reason {
     if ensure_closed().is_err() {
         return Reason::LeftInFullScreen;
     }
+    // A window between Spaces (or gone) is on none, which is not back on a desktop.
     let on_desktop = || {
-        skylight::spaces_for_window(window_id)
-            .iter()
-            .all(|s| skylight::locate(*s).is_some_and(|(d, i)| d.spaces[i - 1].kind == 0))
+        let spaces = skylight::spaces_for_window(window_id);
+        !spaces.is_empty()
+            && spaces
+                .iter()
+                .all(|s| skylight::locate(*s).is_some_and(|(d, i)| d.spaces[i - 1].kind == 0))
     };
     // The full-screen animation may still be running, and the window refuses until it ends.
     let started = Instant::now();

@@ -15,7 +15,7 @@ The app reads its feed from `SUFeedURL` and verifies updates against `SUPublicED
 
 ## Why the signing certificate matters
 
-macOS ties the Accessibility permission to the app's designated requirement. An ad-hoc signature changes with every build, so each update would silently drop the permission and Spatire would stop working until the user grants it again. Signing every release with the same certificate keeps the permission across updates. The release workflow therefore refuses to run without the certificate.
+macOS ties the Accessibility permission to the app's designated requirement. An ad-hoc signature changes with every build, so each update would silently drop the permission and Spatire would stop working until the user grants it again. Signing every release with the same certificate keeps the permission across updates. The release workflow therefore refuses to run without the certificate, and `scripts/check-release-signature.sh` stops it before anything is published when the zip's app is not signed by the certificate whose SHA-1 is in `Support/release-certificate-sha1.txt`. A certificate created again under the same name has a different SHA-1 and is refused; update that file only when replacing the certificate on purpose, knowing users must grant Accessibility again.
 
 ## One-time setup
 

@@ -8,7 +8,10 @@ use objc2::rc::{Allocated, Retained};
 use objc2::runtime::{AnyClass, AnyObject};
 use objc2::{msg_send, sel};
 use objc2_core_foundation::{CFString, CGPoint};
-use objc2_core_graphics::{CGEvent, CGEventFlags, CGEventTapLocation, CGEventType, CGMouseButton};
+use objc2_core_graphics::{
+    CGError, CGEvent, CGEventFlags, CGEventTapLocation, CGEventType, CGMouseButton,
+    CGWarpMouseCursorPosition,
+};
 use objc2_foundation::{NSArray, NSNumber};
 
 use super::cf;
@@ -255,6 +258,21 @@ fn move_with_bridged_operation(
         }
     }
     Ok(())
+}
+
+/// Where the pointer is, in global top-left points; None when no event could be made to ask.
+pub fn pointer_location() -> Option<CGPoint> {
+    let event = CGEvent::new(None)?;
+    Some(CGEvent::location(Some(&event)))
+}
+
+/// Moves the pointer to `point` without posting a mouse event, so nothing under it is clicked or
+/// dragged.
+pub fn put_pointer(point: CGPoint) -> Result<(), String> {
+    match CGWarpMouseCursorPosition(point) {
+        CGError::Success => Ok(()),
+        err => Err(format!("CGWarpMouseCursorPosition failed: {err:?}")),
+    }
 }
 
 /// Moves `window` by holding its title bar with a synthesized drag while switching Space with

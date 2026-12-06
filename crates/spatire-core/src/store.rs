@@ -1,3 +1,4 @@
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use crate::error::SpatireError;
@@ -20,8 +21,18 @@ pub fn save(snapshot: &Snapshot, path: &Path) -> Result<(), SpatireError> {
     let json = serde_json::to_vec_pretty(snapshot).expect("a snapshot always serializes");
     // Per process, so another copy saving at once cannot rename our half-written file.
     let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
-    std::fs::write(&tmp, json).map_err(write_error)?;
-    std::fs::rename(&tmp, path).map_err(write_error)
+    // Flushed before the rename, so a crash cannot leave the new name on unwritten data.
+    let written = (|| {
+        let mut file = std::fs::File::create(&tmp)?;
+        file.write_all(&json)?;
+        file.sync_all()?;
+        std::fs::rename(&tmp, path)
+    })();
+    if written.is_err() {
+        // Best effort: the write error below is what the person needs to see.
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written.map_err(write_error)
 }
 
 pub fn load(path: &Path) -> Result<Snapshot, SpatireError> {

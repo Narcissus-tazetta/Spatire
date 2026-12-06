@@ -193,10 +193,11 @@ fn go_to(space: u64) -> Result<(), Reason> {
 
 /// Measured on macOS 27.2: an app numbers a window for remote tokens only once it has handed it
 /// to some accessibility client, so a window nobody asked about while its desktop was on screen
-/// cannot be reached from another desktop. Showing its desktop lists it in AXWindows.
-fn element_for(window: &LiveWindow) -> Option<CFRetained<AXUIElement>> {
+/// cannot be reached from another desktop. Showing its desktop lists it in AXWindows. A desktop
+/// that cannot be shown is reported as such rather than as a window accessibility hides.
+fn element_for(window: &LiveWindow) -> Result<CFRetained<AXUIElement>, Reason> {
     if let Some(element) = &window.element {
-        return Some(element.clone());
+        return Ok(element.clone());
     }
     let listed = || {
         ax::windows(window.pid)
@@ -204,15 +205,22 @@ fn element_for(window: &LiveWindow) -> Option<CFRetained<AXUIElement>> {
             .find(|w| w.window_id == Some(window.window_id))
             .map(|w| w.element)
     };
-    listed().or_else(|| {
-        // Where the window is now, which after a move is not where the inventory found it.
-        let space = *skylight::spaces_for_window(window.window_id).first()?;
-        if skylight::visible_spaces().contains(&space) {
-            return None;
+    if let Some(element) = listed() {
+        return Ok(element);
+    }
+    // Where the window is now, which after a move is not where the inventory found it.
+    let space = skylight::spaces_for_window(window.window_id)
+        .first()
+        .copied();
+    if let Some(space) = space
+        && !skylight::visible_spaces().contains(&space)
+    {
+        go_to(space)?;
+        if let Some(element) = listed() {
+            return Ok(element);
         }
-        go_to(space).ok()?;
-        listed()
-    })
+    }
+    Err(not_accessible(window))
 }
 
 /// Whether the window server draws `window_id` on screen within `timeout`.
@@ -336,7 +344,7 @@ fn carry_in_mission_control(
     // A minimized window has no thumbnail.
     let element = if window.minimized {
         mission_control::ensure_closed().map_err(|e| Unavailable(e.into()))?;
-        let element = element_for(window).ok_or_else(|| Unavailable(not_accessible(window)))?;
+        let element = element_for(window).map_err(Unavailable)?;
         set_minimized(&element, false).map_err(Unavailable)?;
         Some(element)
     } else {
@@ -350,9 +358,12 @@ fn carry_in_mission_control(
     if carried.is_err()
         && let Some(element) = &element
     {
-        // Leave it as it was found rather than open on the wrong desktop.
-        mission_control::ensure_closed().map_err(|e| Failed(e.into()))?;
-        set_minimized(element, true).map_err(Failed)?;
+        // Leave it as it was found rather than open on the wrong desktop; minimizing is tried
+        // even when Mission Control will not close.
+        let closed = mission_control::ensure_closed();
+        let minimized = set_minimized(element, true);
+        closed.map_err(|e| Failed(e.into()))?;
+        minimized.map_err(Failed)?;
     }
     carried
 }
@@ -366,7 +377,7 @@ fn move_by_title_bar(window: &LiveWindow, target: u64) -> Result<(), Reason> {
         });
     }
     go_to(source)?;
-    let element = element_for(window).ok_or_else(|| not_accessible(window))?;
+    let element = element_for(window)?;
     if !window.minimized {
         return carry(window, &element, target, target_number);
     }
@@ -435,7 +446,7 @@ fn set_minimized(element: &AXUIElement, minimized: bool) -> Result<(), Reason> {
 }
 
 fn place(window: &LiveWindow, saved: &WindowSnapshot) -> Result<(), Reason> {
-    let element = element_for(window).ok_or_else(|| not_accessible(window))?;
+    let element = element_for(window)?;
     // A minimized window ignores frame changes until it is back.
     set_minimized(&element, false)?;
     let size = CGSize {
@@ -453,14 +464,17 @@ fn place(window: &LiveWindow, saved: &WindowSnapshot) -> Result<(), Reason> {
         },
     );
     ax::set_size(&element, size);
-    let now = ax::frame(&element).ok_or(Reason::NoFrame)?;
+    let now = ax::frame(&element);
+    // Put back the saved minimized state whatever the frame turned out to be.
+    set_minimized(&element, saved.minimized)?;
+    let now = now.ok_or(Reason::NoFrame)?;
     let now = Rect {
         x: now.origin.x,
         y: now.origin.y,
         width: now.size.width,
         height: now.size.height,
     };
-    let placed = if now.distance(&saved.frame) <= PLACEMENT_TOLERANCE {
+    if now.distance(&saved.frame) <= PLACEMENT_TOLERANCE {
         Ok(())
     } else {
         Err(Reason::EndedAt {
@@ -469,9 +483,7 @@ fn place(window: &LiveWindow, saved: &WindowSnapshot) -> Result<(), Reason> {
             width: now.width,
             height: now.height,
         })
-    };
-    set_minimized(&element, saved.minimized)?;
-    placed
+    }
 }
 
 /// The folder each Finder window shows, by window id; None when Finder could not be asked.
@@ -493,7 +505,7 @@ fn finder_folders(outcome: &mut RestoreOutcome) -> Option<Vec<(u32, Option<Strin
 
 /// Opens a Finder window on `path` on desktop `target` and returns it once accessibility
 /// can act on it.
-fn reopen_finder_window(path: &str, target: u64) -> Result<LiveWindow, Reason> {
+fn reopen_finder_window(path: &str, app_name: &str, target: u64) -> Result<LiveWindow, Reason> {
     go_to(target)?;
     let id = finder::open_window(path)?;
     // Measured: listed by the window server and accessibility within about 0.3 s.
@@ -513,7 +525,7 @@ fn reopen_finder_window(path: &str, target: u64) -> Result<LiveWindow, Reason> {
                 window_id: id,
                 pid: pid as i32,
                 bundle_id: FINDER.into(),
-                app_name: String::new(),
+                app_name: app_name.to_owned(),
                 title: w.title,
                 frame: Rect {
                     x: frame.origin.x,
@@ -532,7 +544,8 @@ fn reopen_finder_window(path: &str, target: u64) -> Result<LiveWindow, Reason> {
     Err(Reason::NewWindowDidNotAppear)
 }
 
-/// Ordinary-sized windows of the given processes, for telling when a launch has settled.
+/// Ordinary-sized windows of the given processes, for telling when a launch has settled. Sorted,
+/// so windows trading places in front-to-back order do not count as a change.
 fn windows_of(pids: &[i32]) -> Vec<u64> {
     windows::all_window_info()
         .into_iter()
@@ -545,6 +558,8 @@ fn windows_of(pids: &[i32]) -> Vec<u64> {
                 && w["kCGWindowBounds"]["Height"].as_f64() >= Some(inventory::MIN_SIDE)
         })
         .filter_map(|w| w["kCGWindowNumber"].as_u64())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
         .collect()
 }
 
@@ -599,7 +614,8 @@ fn launch_closed_apps(
     }
     // Measured: Calculator and TextEdit (restoring two documents) list their windows within
     // 0.5 s, all on the desktop on screen; apps that are slower or swap a splash window for the
-    // main one are why the wait looks for quiet rather than a count.
+    // main one are why the wait looks for quiet rather than a count. An app that quit right away
+    // is not waited for.
     let started = Instant::now();
     let mut last = windows_of(&pids);
     let mut quiet_since = Instant::now();
@@ -611,8 +627,7 @@ fn launch_closed_apps(
             quiet_since = Instant::now();
             continue;
         }
-        if quiet_since.elapsed() >= LAUNCH_QUIET
-            && pids.iter().all(|p| apps::finished_launching(*p))
+        if quiet_since.elapsed() >= LAUNCH_QUIET && !pids.iter().any(|p| apps::still_launching(*p))
         {
             return skipped;
         }
@@ -635,8 +650,19 @@ pub fn restore(
     // Frames read while Mission Control is open are its thumbnails, not the windows.
     mission_control::ensure_closed()
         .map_err(|detail| SpatireError::MissionControlStuck { detail })?;
+    // Every display has at least one desktop, so none means the window server did not answer.
+    if !skylight::displays()
+        .iter()
+        .flat_map(|d| &d.spaces)
+        .any(|s| SpaceKind::from_type(s.kind) == SpaceKind::Desktop)
+    {
+        return Err(SpatireError::LayoutUnreadable {
+            detail: "the window server listed no desktops".into(),
+        });
+    }
     let mut outcome = RestoreOutcome::default();
     let visible_before = skylight::visible_spaces();
+    let pointer_before = space_ops::pointer_location();
     let same_boot = snapshot.boot_time.is_some() && snapshot.boot_time == boot::boot_time();
     add_missing_desktops(snapshot, dry_run, &mut outcome)?;
 
@@ -649,7 +675,7 @@ pub fn restore(
     } else {
         BTreeSet::new()
     };
-    let inventory = inventory::live_windows();
+    let inventory = inventory::live_windows()?;
     outcome.problems.extend(
         inventory
             .slow_apps
@@ -709,6 +735,11 @@ pub fn restore(
     let mut reopened: Vec<(WindowSnapshot, u64, LiveWindow)> = Vec::new();
     for (saved, target) in unmatched {
         let path = match &saved.finder_path {
+            // Finder could not be asked (FinderUnavailable says so once): asking it to open each
+            // window would only repeat that failure.
+            Some(_) if reopen_finder_windows && saved.bundle_id == FINDER && folders.is_none() => {
+                continue;
+            }
             Some(path) if reopen_finder_windows && saved.bundle_id == FINDER => path,
             // Already reported (not installed) or planned (dry-run launch).
             _ if not_launched.contains(&saved.bundle_id) => continue,
@@ -733,7 +764,7 @@ pub fn restore(
             ));
             continue;
         }
-        match reopen_finder_window(path, target) {
+        match reopen_finder_window(path, &saved.app_name, target) {
             Ok(window) => {
                 outcome.reopened_windows += 1;
                 reopened.push((saved, target, window));
@@ -755,8 +786,25 @@ pub fn restore(
 
     let mut moved = vec![false; pairs.len()];
     let mut stuck = vec![false; pairs.len()];
+    // A window made full screen since the save was put there on purpose; carrying it out would
+    // fail (measured on macOS 27.2: Mission Control shows no thumbnail and its title bar is hidden)
+    // and placing it would fight the full-screen frame.
+    let full_screen: BTreeSet<u64> = live_displays
+        .iter()
+        .flat_map(|d| &d.spaces)
+        .filter(|s| SpaceKind::from_type(s.kind) == SpaceKind::Fullscreen)
+        .map(|s| s.id)
+        .collect();
+    for (i, (saved, _, window)) in pairs.iter().enumerate() {
+        if window.spaces.iter().any(|s| full_screen.contains(s)) {
+            stuck[i] = true;
+            outcome.problems.push(Problem::NowFullScreen {
+                window: label(saved),
+            });
+        }
+    }
     let mut to_move: Vec<usize> = (0..pairs.len())
-        .filter(|&i| pairs[i].2.spaces != [pairs[i].1])
+        .filter(|&i| !stuck[i] && pairs[i].2.spaces != [pairs[i].1])
         .collect();
     // Windows from the same desktop are carried in one visit to it.
     to_move.sort_by_key(|&i| pairs[i].2.spaces.first().copied());
@@ -784,10 +832,12 @@ pub fn restore(
             }
         }
     }
-    mission_control::ensure_closed()
-        .map_err(|detail| SpatireError::MissionControlStuck { detail })?;
+    // A failure here is returned only after the hidden apps and the desktops on screen are put
+    // back, which moving changed.
+    let closed = mission_control::ensure_closed();
+    let placeable = if closed.is_ok() { &pairs[..] } else { &[][..] };
 
-    for (i, (saved, _, window)) in pairs.iter().enumerate() {
+    for (i, (saved, _, window)) in placeable.iter().enumerate() {
         // The saved frame belongs to the other desktop's arrangement; applying it here would
         // pile the window onto whatever this desktop holds.
         if stuck[i] {
@@ -838,6 +888,14 @@ pub fn restore(
                 outcome.problems.push(Problem::CouldNotReturn { reason: e });
             }
         }
+        // The drags left the pointer over a title bar or the Spaces bar.
+        if let Some(point) = pointer_before
+            && let Err(e) = space_ops::put_pointer(point)
+        {
+            // Nothing for the person to act on beyond moving the mouse; left for diagnosis.
+            eprintln!("spatire: {e}");
+        }
     }
+    closed.map_err(|detail| SpatireError::MissionControlStuck { detail })?;
     Ok(outcome)
 }

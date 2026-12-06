@@ -82,6 +82,11 @@ jobs:
                   CODESIGN_IDENTITY: Spatire Release
               run: ./scripts/package.sh "$VERSION"
 
+            # A certificate made again under the same name signs fine but drops every user's
+            # Accessibility permission on update.
+            - name: Check signing certificate
+              run: ./scripts/check-release-signature.sh "dist/Spatire-macos-v${VERSION}.zip"
+
             - name: Update appcast
               env:
                   SPARKLE_PRIVATE_ED_KEY: ${{ secrets.SPARKLE_PRIVATE_ED_KEY }}
