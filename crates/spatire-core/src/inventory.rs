@@ -34,6 +34,7 @@ pub struct LiveWindow {
 struct AppInfo {
     bundle_id: String,
     name: String,
+    hidden: bool,
 }
 
 fn regular_app(pid: i32) -> Option<AppInfo> {
@@ -47,7 +48,22 @@ fn regular_app(pid: i32) -> Option<AppInfo> {
             .localizedName()
             .map(|n| n.to_string())
             .unwrap_or_default(),
+        hidden: app.isHidden(),
     })
+}
+
+/// Attribute bit set while a window is ordered in, on whatever Space (measured on macOS 27.2: set
+/// for windows of desktops not on screen, clear for minimized windows, windows of hidden apps and
+/// windows an app keeps ordered out).
+const ORDERED_IN: u64 = 0x2;
+/// Tag of a minimized window (as yabai reads it; measured with Calculator).
+const MINIMIZED_TAG: u64 = 0x1000_0000_0000_0000;
+
+/// Whether a window accessibility does not know is one a person sees: apps keep windows ordered
+/// out that the window server still lists on a Space, such as Chrome's extension bubbles.
+fn shown(flags: Option<&skylight::WindowFlags>, app: &AppInfo) -> bool {
+    flags
+        .is_none_or(|f| f.attributes & ORDERED_IN != 0 || f.tags & MINIMIZED_TAG != 0 || app.hidden)
 }
 
 fn rect_from_bounds(bounds: &serde_json::Value) -> Option<Rect> {
@@ -86,6 +102,12 @@ pub fn live_windows() -> Inventory {
         .filter(|w| w["kCGWindowLayer"].as_i64() == Some(0))
         .collect();
 
+    let ids: Vec<u32> = infos
+        .iter()
+        .filter_map(|w| w["kCGWindowNumber"].as_u64().map(|v| v as u32))
+        .collect();
+    // Without these functions every window is kept, as before they were used.
+    let flags = skylight::window_flags(&ids);
     let mut apps: BTreeMap<i32, Option<AppInfo>> = BTreeMap::new();
     let mut ax_by_pid: HashMap<i32, HashMap<u32, ax::AxWindow>> = HashMap::new();
     let mut slow_apps = Vec::new();
@@ -125,6 +147,9 @@ pub fn live_windows() -> Inventory {
         // while its alpha fades to 0, but accessibility drops it at once. Taking it for open
         // would pair a saved window with it instead of reopening it.
         if ax_window.is_none() && info["kCGWindowAlpha"].as_f64().is_some_and(|a| a < 1.0) {
+            continue;
+        }
+        if ax_window.is_none() && !shown(flags.as_ref().and_then(|f| f.get(&window_id)), app) {
             continue;
         }
         let spaces = skylight::spaces_for_window(window_id);

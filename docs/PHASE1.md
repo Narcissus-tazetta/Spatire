@@ -145,6 +145,14 @@ window covered by another app's window can then be carried.
 lists it (alpha fading from 1 to 0, bounds shrinking, still on its Space), while accessibility
 has already dropped it.
 
+**Windows kept ordered out.** Apps keep windows ordered out that the window server still lists at
+layer 0 on a Space, with full alpha: Chrome's extension bubble (1254×89 under the toolbar, unknown
+to accessibility, carried along with its browser window) is one. `SLSWindowQueryWindows` tells
+them apart: its iterator's attribute bit 0x2 is set for every ordered-in window, on any Space, and
+clear for these, for minimized windows (which carry tag 0x1000000000000000) and for windows of a
+hidden app. A window unknown to accessibility is saved only when one of those three holds; windows
+accessibility reports are kept regardless, as before. Without the functions every window is kept.
+
 ## Hypotheses measured and rejected
 
 - "The bridged operation works with SIP enabled." It was reported on 26.4–26.7. On 27.2.1 all

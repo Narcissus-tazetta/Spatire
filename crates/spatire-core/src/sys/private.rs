@@ -29,6 +29,12 @@ type SetSymbolicHotKeyEnabled = unsafe extern "C" fn(i32, bool) -> i32;
 type AxGetWindow = unsafe extern "C" fn(*const AXUIElement, *mut u32) -> i32;
 type AxCreateWithRemoteToken = unsafe extern "C" fn(*const CFData) -> *const AXUIElement;
 type CoreDockSendNotification = unsafe extern "C" fn(*const CFString, *mut c_void) -> i32;
+// Signatures as yabai declares them (src/misc/extern.h).
+type WindowQueryWindows = unsafe extern "C" fn(ConnectionId, *const CFArray, i32) -> *const c_void;
+type WindowQueryResultCopyWindows = unsafe extern "C" fn(*const c_void) -> *const c_void;
+type WindowIteratorAdvance = unsafe extern "C" fn(*const c_void) -> bool;
+type WindowIteratorGetWindowId = unsafe extern "C" fn(*const c_void) -> u32;
+type WindowIteratorGetU64 = unsafe extern "C" fn(*const c_void) -> u64;
 
 pub struct Private {
     pub main_connection_id: Option<MainConnectionId>,
@@ -47,6 +53,12 @@ pub struct Private {
     pub ax_get_window: Option<AxGetWindow>,
     pub ax_create_with_remote_token: Option<AxCreateWithRemoteToken>,
     pub core_dock_send_notification: Option<CoreDockSendNotification>,
+    pub window_query_windows: Option<WindowQueryWindows>,
+    pub window_query_result_copy_windows: Option<WindowQueryResultCopyWindows>,
+    pub window_iterator_advance: Option<WindowIteratorAdvance>,
+    pub window_iterator_get_window_id: Option<WindowIteratorGetWindowId>,
+    pub window_iterator_get_tags: Option<WindowIteratorGetU64>,
+    pub window_iterator_get_attributes: Option<WindowIteratorGetU64>,
 }
 
 const SKYLIGHT: &CStr = c"/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/SkyLight";
@@ -113,6 +125,12 @@ pub fn private() -> &'static Private {
             ax_get_window: symbol(c"_AXUIElementGetWindow"),
             ax_create_with_remote_token: symbol(c"_AXUIElementCreateWithRemoteToken"),
             core_dock_send_notification: symbol(c"CoreDockSendNotification"),
+            window_query_windows: symbol(c"SLSWindowQueryWindows"),
+            window_query_result_copy_windows: symbol(c"SLSWindowQueryResultCopyWindows"),
+            window_iterator_advance: symbol(c"SLSWindowIteratorAdvance"),
+            window_iterator_get_window_id: symbol(c"SLSWindowIteratorGetWindowID"),
+            window_iterator_get_tags: symbol(c"SLSWindowIteratorGetTags"),
+            window_iterator_get_attributes: symbol(c"SLSWindowIteratorGetAttributes"),
         }
     })
 }
@@ -171,6 +189,27 @@ impl Private {
             (
                 "CoreDockSendNotification",
                 self.core_dock_send_notification.is_some(),
+            ),
+            ("WindowQueryWindows", self.window_query_windows.is_some()),
+            (
+                "WindowQueryResultCopyWindows",
+                self.window_query_result_copy_windows.is_some(),
+            ),
+            (
+                "WindowIteratorAdvance",
+                self.window_iterator_advance.is_some(),
+            ),
+            (
+                "WindowIteratorGetWindowID",
+                self.window_iterator_get_window_id.is_some(),
+            ),
+            (
+                "WindowIteratorGetTags",
+                self.window_iterator_get_tags.is_some(),
+            ),
+            (
+                "WindowIteratorGetAttributes",
+                self.window_iterator_get_attributes.is_some(),
             ),
         ]
     }

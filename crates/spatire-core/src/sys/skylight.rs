@@ -1,4 +1,7 @@
-use objc2_core_foundation::{CFArray, CFRetained, CFString};
+use std::collections::HashMap;
+use std::ptr::NonNull;
+
+use objc2_core_foundation::{CFArray, CFRetained, CFString, CFType};
 use serde_json::Value;
 
 use super::cf;
@@ -35,6 +38,58 @@ pub fn spaces_for_window(window_id: u32) -> Vec<SpaceId> {
         Value::Array(items) => items.iter().filter_map(Value::as_u64).collect(),
         _ => Vec::new(),
     }
+}
+
+/// The window server's tags and attributes of each window, by window id; None when the functions
+/// are missing. Their bits are undocumented; what is known of them is where they are used.
+pub fn window_flags(window_ids: &[u32]) -> Option<HashMap<u32, WindowFlags>> {
+    let p = private();
+    let (
+        Some(query),
+        Some(copy_windows),
+        Some(advance),
+        Some(window_id),
+        Some(tags),
+        Some(attributes),
+    ) = (
+        p.window_query_windows,
+        p.window_query_result_copy_windows,
+        p.window_iterator_advance,
+        p.window_iterator_get_window_id,
+        p.window_iterator_get_tags,
+        p.window_iterator_get_attributes,
+    )
+    else {
+        return None;
+    };
+    let ids: Vec<i64> = window_ids.iter().map(|id| i64::from(*id)).collect();
+    let array = cf::number_array(&ids);
+    // The count bounds how many windows the query answers (measured: 0 answers only some).
+    let query_ref = NonNull::new(
+        unsafe { query(p.connection(), array.as_opaque(), ids.len() as i32) }.cast_mut(),
+    )?;
+    let query_ref: CFRetained<CFType> = unsafe { CFRetained::from_raw(query_ref.cast()) };
+    let iterator =
+        NonNull::new(unsafe { copy_windows((&*query_ref as *const CFType).cast()) }.cast_mut())?;
+    let iterator: CFRetained<CFType> = unsafe { CFRetained::from_raw(iterator.cast()) };
+    let it: *const std::ffi::c_void = (&*iterator as *const CFType).cast();
+    let mut result = HashMap::new();
+    while unsafe { advance(it) } {
+        result.insert(
+            unsafe { window_id(it) },
+            WindowFlags {
+                tags: unsafe { tags(it) },
+                attributes: unsafe { attributes(it) },
+            },
+        );
+    }
+    Some(result)
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct WindowFlags {
+    pub tags: u64,
+    pub attributes: u64,
 }
 
 pub fn current_space(display: &str) -> SpaceId {

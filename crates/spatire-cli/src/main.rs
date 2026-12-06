@@ -184,6 +184,26 @@ fn main() {
             mission_control::ensure_closed().expect("close Mission Control");
             println!("total {:?}", started.elapsed());
         }
+        "window-flags" => {
+            // window-flags <window-id>...: the window server's tags and attributes.
+            let ids: Vec<u32> = args[1..]
+                .iter()
+                .map(|a| a.parse().expect("window id"))
+                .collect();
+            match skylight::window_flags(&ids) {
+                Some(flags) => {
+                    for id in ids {
+                        match flags.get(&id) {
+                            Some(f) => {
+                                println!("{id}: tags {:#x} attributes {:#x}", f.tags, f.attributes)
+                            }
+                            None => println!("{id}: not answered"),
+                        }
+                    }
+                }
+                None => println!("functions missing"),
+            }
+        }
         "mc-dump" => {
             let opened = mission_control::mission_control_root().is_none();
             if opened {
