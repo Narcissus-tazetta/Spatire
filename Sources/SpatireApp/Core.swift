@@ -10,6 +10,10 @@ enum Core {
         try savedLayoutInfo()
     }
 
+    @concurrent static func turnOffDesktopReordering() async throws {
+        try SpatireCore.turnOffDesktopReordering()
+    }
+
     @concurrent static func restore(reopenFinderWindows: Bool, launchApps: Bool) async throws
         -> RestoreReport
     {

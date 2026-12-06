@@ -6,12 +6,14 @@ Spatire is a small menu bar app for macOS that saves every desktop (Space) and t
 
 ## What it restores
 
-- The number and order of desktops on each display, empty ones included. Missing desktops are added; existing desktops are never removed.
-- Which desktop each window is on, and its position, size and minimized state.
+- The number of desktops on each display, empty ones included. Missing desktops are added; existing desktops are never removed.
+- Which desktop each window is on (the same desktop, wherever it now sits), and its position, size and minimized state.
 - Finder windows, including the folder each one shows. A closed Finder window is opened again on its folder (Settings → Reopen Closed Finder Windows, on by default); a folder that no longer exists is reported. A Finder window showing another folder is left alone. Only the front tab of a window is recorded.
 - Apps that had windows when the layout was saved and are not running are launched in the background (Settings → Launch Closed Apps, on by default). Spatire waits until their windows stop appearing, then puts the windows it recognizes in place. Which windows come back is up to the app (and to macOS's "Close windows when quitting an application" setting); Spatire never asks an app for a new window, so saved windows the app did not reopen are reported. An app that is no longer installed is reported.
 
 Spatire never quits an app.
+
+Spatire does not reorder desktops: macOS offers no way to move one. While "Automatically rearrange Spaces based on most recent use" (System Settings → Desktop & Dock) is on, macOS moves a desktop next to the current one whenever you switch to an app on it, so the order drifts after a save. When that setting is on, saving offers to turn it off; the Dock restarts and desktops and windows stay as they are.
 
 A saved window is recognized by its title, or by its window id while the Mac has not restarted since the save (so a renamed window is still found). When an app has exactly one unrecognized window saved and one open, they are taken to be the same; with more, nothing is guessed and the saved windows are reported as not found. Several windows with the same title are paired by nearest position. A Finder window is only ever paired with a window showing the same folder.
 

@@ -6,7 +6,7 @@ import SpatireCore
 @Observable
 final class AppModel {
     enum Activity: Equatable {
-        case idle, saving, restoring
+        case idle, saving, restoring, changingDockSettings
     }
 
     enum SavedLayout: Equatable {
@@ -31,6 +31,7 @@ final class AppModel {
 
     private static let reopenFinderWindowsKey = "reopenFinderWindows"
     private static let launchClosedAppsKey = "launchClosedApps"
+    private static let skipReorderingNoticeKey = "skipReorderingNotice"
     private static let accessibilitySettings = URL(
         string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!
 
@@ -77,6 +78,11 @@ final class AppModel {
                         title: String(localized: "The layout was saved, with some gaps"),
                         items: summary.warnings)
                 }
+                if summary.desktopsReorderAutomatically
+                    && !UserDefaults.standard.bool(forKey: Self.skipReorderingNoticeKey)
+                {
+                    offerToStopReordering()
+                }
             case .failure(let error):
                 present(error)
             }
@@ -105,6 +111,34 @@ final class AppModel {
                         items: report.problems)
                 }
             case .failure(let error):
+                present(error)
+            }
+        }
+    }
+
+    /// Spatire cannot put desktops back in order, so a setting that keeps shuffling them undoes
+    /// part of every save.
+    private func offerToStopReordering() {
+        let choice = Alert.offer(
+            title: String(localized: "macOS rearranges your desktops"),
+            message: String(
+                localized: "“Automatically rearrange Spaces based on most recent use” is on, so the order of your desktops changes as you use them, and Spatire cannot put it back. Windows still return to their own desktops.\n\nTurn it off? The Dock restarts; your desktops and windows stay as they are."),
+            actionTitle: String(localized: "Turn Off"),
+            laterTitle: String(localized: "Not Now"))
+        if choice.suppress {
+            UserDefaults.standard.set(true, forKey: Self.skipReorderingNoticeKey)
+        }
+        guard choice.accepted, activity == .idle else { return }
+        activity = .changingDockSettings
+        Task {
+            let result: Result<Void, any Error>
+            do {
+                result = .success(try await Core.turnOffDesktopReordering())
+            } catch {
+                result = .failure(error)
+            }
+            activity = .idle
+            if case .failure(let error) = result {
                 present(error)
             }
         }

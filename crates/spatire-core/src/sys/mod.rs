@@ -2,6 +2,7 @@ pub mod apps;
 pub mod ax;
 pub mod boot;
 pub mod cf;
+pub mod dock_prefs;
 pub mod finder;
 pub mod macho;
 pub mod mission_control;

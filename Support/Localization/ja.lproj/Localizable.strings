@@ -23,6 +23,10 @@
 "Choose Save Current Layout first." = "先に「現在の配置を保存」を選んでください。";
 "The saved layout cannot be read" = "保存した配置を読み込めません";
 "The layout could not be saved" = "配置を保存できませんでした";
+"macOS rearranges your desktops" = "macOS がデスクトップの並びを自動で変えています";
+"“Automatically rearrange Spaces based on most recent use” is on, so the order of your desktops changes as you use them, and Spatire cannot put it back. Windows still return to their own desktops.\n\nTurn it off? The Dock restarts; your desktops and windows stay as they are." = "「最新の使用状況に基づいて操作スペースを自動的に並べ替える」がオンのため、使ううちにデスクトップの並びが変わり、Spatire では元の並びに戻せません。ウィンドウは元のデスクトップに戻ります。\n\nオフにしますか？Dock が再起動しますが、デスクトップとウィンドウはそのままです。";
+"Turn Off" = "オフにする";
+"Not Now" = "今はしない";
 
 /* Settings */
 "Permissions" = "権限";

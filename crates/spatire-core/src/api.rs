@@ -7,7 +7,7 @@ use objc2_core_foundation::{CFBoolean, CFDictionary};
 
 use crate::error::SpatireError;
 use crate::model::Snapshot;
-use crate::sys::{ax, mission_control};
+use crate::sys::{ax, dock_prefs, mission_control};
 use crate::{capture, restore, store};
 
 /// Saving and restoring both drive the screen; two at once would fight over it.
@@ -25,6 +25,8 @@ pub struct SaveSummary {
     pub desktops: u32,
     pub windows: u32,
     pub warnings: Vec<String>,
+    /// macOS moves desktops around on its own while this is on, so the saved order drifts.
+    pub desktops_reorder_automatically: bool,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -44,6 +46,7 @@ fn summary(snapshot: &Snapshot, warnings: Vec<String>) -> SaveSummary {
         desktops: snapshot.desktop_count() as u32,
         windows: snapshot.window_count() as u32,
         warnings,
+        desktops_reorder_automatically: dock_prefs::reorders_desktops(),
     }
 }
 
@@ -85,6 +88,14 @@ pub fn saved_layout_info() -> Result<Option<SaveSummary>, SpatireError> {
         Err(SpatireError::NothingSaved) => Ok(None),
         Err(e) => Err(e),
     }
+}
+
+/// Turns off "Automatically rearrange Spaces based on most recent use" and restarts the Dock.
+/// Desktops and the windows on them stay as they are.
+#[uniffi::export]
+pub fn turn_off_desktop_reordering() -> Result<(), SpatireError> {
+    let _busy = busy();
+    dock_prefs::turn_off_reordering().map_err(SpatireError::System)
 }
 
 #[uniffi::export]

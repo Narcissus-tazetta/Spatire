@@ -129,6 +129,16 @@ fn main() {
             std::thread::sleep(Duration::from_millis(50));
             post(CGEventType::LeftMouseUp, x + 60.0);
         }
+        "dock-reorder" => {
+            use spatire_core::sys::dock_prefs;
+            match args.get(1).map(String::as_str) {
+                Some("off") => dock_prefs::turn_off_reordering().expect("turn off"),
+                Some("reset") => dock_prefs::reset_reordering().expect("reset"),
+                Some("restart") => dock_prefs::restart_dock().expect("restart"),
+                _ => {}
+            }
+            println!("reorders desktops: {}", dock_prefs::reorders_desktops());
+        }
         "mc-toggle" => {
             mission_control::toggle().expect("toggle Mission Control");
             println!(
@@ -542,6 +552,12 @@ fn main() {
                 println!("saved {} desktop(s), {} window(s)", s.desktops, s.windows);
                 for w in s.warnings {
                     println!("warning: {w}");
+                }
+                if s.desktops_reorder_automatically {
+                    println!(
+                        "note: macOS rearranges desktops by most recent use, so their order will drift; \
+                         `spatire dock-reorder off` turns that off"
+                    );
                 }
             }
             Err(e) => fail(e),

@@ -17,13 +17,30 @@ enum Alert {
             == .alertFirstButtonReturn
     }
 
-    private static func run(title: String, message: String, buttons: [String]) -> NSApplication.ModalResponse {
+    /// Shows the alert with `actionTitle` as the default button, `laterTitle` as the other and a
+    /// "Don't show again" checkbox.
+    static func offer(title: String, message: String, actionTitle: String, laterTitle: String)
+        -> (accepted: Bool, suppress: Bool)
+    {
+        let alert = make(title: title, message: message, buttons: [actionTitle, laterTitle])
+        alert.showsSuppressionButton = true
+        NSApp.activate()
+        let accepted = alert.runModal() == .alertFirstButtonReturn
+        return (accepted, alert.suppressionButton?.state == .on)
+    }
+
+    private static func make(title: String, message: String, buttons: [String]) -> NSAlert {
         let alert = NSAlert()
         alert.messageText = title
         alert.informativeText = message
         for button in buttons {
             alert.addButton(withTitle: button)
         }
+        return alert
+    }
+
+    private static func run(title: String, message: String, buttons: [String]) -> NSApplication.ModalResponse {
+        let alert = make(title: title, message: message, buttons: buttons)
         // A menu bar app is never active on its own; without this the alert opens behind other apps.
         NSApp.activate()
         return alert.runModal()

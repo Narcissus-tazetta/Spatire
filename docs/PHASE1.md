@@ -27,6 +27,10 @@ Every probe is a subcommand of the `spatire` CLI (`crates/spatire-cli`). The imp
 | | Apple Events (`NSAppleScript`) | Works, including Finder windows on other Spaces. Finder's `id` of a window equals its CGWindowID. |
 | Open a Finder window on a folder | `make new Finder window to (POSIX file … as alias)` | **Works.** The window opens on the desktop on screen, also when Finder's other windows are on other desktops (4 of 4 tries from desktops 1–4). |
 | Launch an app without bringing it forward | `NSWorkspace openApplicationAtURL:configuration:completionHandler:` with `activates = NO` | **Works.** The front app stays in front and the screen does not switch. |
+| Reorder desktops | Mission Control AX | Not available: desktop buttons offer only `AXPress` and `AXRemoveDesktop`. |
+| | Synthesized drag of a desktop thumbnail in Mission Control | Does not work (2 tries, including a 0.7 s hold and slow travel; order unchanged). |
+| What reorders desktops | `com.apple.dock` `mru-spaces` (missing = on) | Bringing forward an app on another desktop moves that desktop right after the current one. Switching with the desktop hot keys does not reorder. |
+| Turn off `mru-spaces` | `CFPreferencesSetAppValue` + `CFPreferencesAppSynchronize`, then `NSRunningApplication terminate` on the Dock | **Works.** launchd restarts the Dock (about 0.5 s); desktop order and every window's desktop are unchanged, and app activation no longer reorders. |
 | Add a 17th desktop on one display | Mission Control's "add desktop" button | Not possible: the button disappears once a display has 16 desktops. |
 
 ## What the working methods need
