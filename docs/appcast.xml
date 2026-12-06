@@ -3,6 +3,28 @@
     <channel>
         <title>Spatire</title>
         <item>
+            <title>0.1.1</title>
+            <pubDate>Sun, 06 Dec 2026 12:48:32 +0000</pubDate>
+            <link>https://github.com/Narcissus-tazetta/Spatire</link>
+            <sparkle:version>101</sparkle:version>
+            <sparkle:shortVersionString>0.1.1</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="markdown"><![CDATA[Restoring now moves windows that Spatire could not move before.
+
+**Restore**
+- Windows are carried to their desktop through Mission Control. This works for apps with their own title bars, such as Chrome, Discord, Microsoft Teams and Visual Studio Code, which often stayed on the wrong desktop. Mission Control opens and closes while this happens; leave the mouse alone until it finishes.
+- Windows of hidden apps are moved back too, and the app is hidden again afterwards.
+- Windows on other desktops are found even in apps that have been open for a long time, so they are put back in place instead of being reported as not accessible.
+
+**Save**
+- Invisible helper windows that some apps keep, such as the bar Chrome attaches to its window, are no longer saved. They used to show up as a problem after every restore. Save once more after updating to drop them from your saved layout.
+
+Requires macOS 26 or later and Accessibility access. Apple Silicon only, tested on macOS 27.2 with one display. Spatire is not notarized: on first launch, choose **Open Anyway** in System Settings → Privacy & Security.
+]]></description>
+            <enclosure url="https://github.com/Narcissus-tazetta/Spatire/releases/download/v0.1.1/Spatire-macos-v0.1.1.zip" length="3535012" type="application/octet-stream" sparkle:edSignature="Zn58dnEvLH/tXAPicK/oRHD9GLYCX74nwM+EVHHxhwjxWFSdPQNA3m+8JSVvfH824AQ14iMRB+HQIJNfcSdmBw=="/>
+        </item>
+        <item>
             <title>0.1.0</title>
             <pubDate>Sun, 06 Dec 2026 10:54:40 +0000</pubDate>
             <link>https://github.com/Narcissus-tazetta/Spatire</link>
