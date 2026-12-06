@@ -198,7 +198,122 @@ fn element_for(window: &LiveWindow) -> Option<CFRetained<AXUIElement>> {
     })
 }
 
+/// Says which windows the app does list, to tell an app that hides a window from one that
+/// lists it under another id.
+fn not_accessible(window: &LiveWindow) -> Reason {
+    let listed: Vec<String> = ax::windows(window.pid)
+        .iter()
+        .map(|w| {
+            w.window_id
+                .map_or_else(|| "no id".to_owned(), |id| id.to_string())
+        })
+        .collect();
+    let desktops = |spaces: &[u64]| {
+        spaces
+            .iter()
+            .map(|s| skylight::desktop_number(*s).map_or("?".into(), |n| n.to_string()))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    Reason::NotAccessible {
+        detail: format!(
+            "window {} on desktop {} was not found by the scan of all desktops; desktop {} is on screen, where the app lists {} window(s): [{}]",
+            window.window_id,
+            desktops(&skylight::spaces_for_window(window.window_id)),
+            desktops(&skylight::visible_spaces()),
+            listed.len(),
+            listed.join(", ")
+        ),
+    }
+}
+
+/// Where the window server has `window_id` now; outside Mission Control that is its frame.
+fn current_frame(window_id: u32) -> Option<Rect> {
+    windows::all_window_info()
+        .into_iter()
+        .find(|w| w["kCGWindowNumber"].as_u64() == Some(u64::from(window_id)))
+        .and_then(|w| {
+            let b = &w["kCGWindowBounds"];
+            Some(Rect {
+                x: b["X"].as_f64()?,
+                y: b["Y"].as_f64()?,
+                width: b["Width"].as_f64()?,
+                height: b["Height"].as_f64()?,
+            })
+        })
+}
+
+/// Mission Control's id for the display holding `target`; None when there is only one display,
+/// where Mission Control needs none.
+fn mission_control_display(target: u64) -> Result<Option<u32>, Reason> {
+    let displays = skylight::displays();
+    if displays.len() < 2 {
+        return Ok(None);
+    }
+    let (display, _) = skylight::locate(target).ok_or(Reason::TargetDesktopGone)?;
+    skylight::display_id_for_uuid(&display.display)
+        .map(Some)
+        .ok_or_else(|| Reason::from("Mission Control has no id for the target's display"))
+}
+
+/// Carries a window to desktop `target` by dragging its thumbnail in Mission Control onto the
+/// desktop. Falls back to dragging its title bar while switching desktops when Mission Control
+/// cannot be used for it; the thumbnail drag needs no accessibility and keeps the frame, and
+/// the title-bar drag misses on apps whose title bar is not where accessibility says.
 fn move_window(window: &LiveWindow, target: u64) -> Result<(), Reason> {
+    let source = *window.spaces.first().ok_or(Reason::OnNoDesktop)?;
+    let unavailable = match carry_in_mission_control(window, source, target) {
+        Ok(()) => return Ok(()),
+        Err(mission_control::CarryError::Failed(reason)) => return Err(reason),
+        Err(mission_control::CarryError::Unavailable(reason)) => reason,
+    };
+    mission_control::ensure_closed().map_err(Reason::from)?;
+    move_by_title_bar(window, target).map_err(|reason| match reason {
+        Reason::NoGrabSpot | Reason::DidNotFollowDrag => Reason::Other {
+            detail: format!("{reason}; Mission Control could not be used either: {unavailable}"),
+        },
+        other => other,
+    })
+}
+
+fn carry_in_mission_control(
+    window: &LiveWindow,
+    source: u64,
+    target: u64,
+) -> Result<(), mission_control::CarryError> {
+    use mission_control::CarryError::{Failed, Unavailable};
+    let display_id = mission_control_display(target).map_err(Unavailable)?;
+    // Mission Control only shows the windows of the desktop on screen, and switching desktops
+    // while it is open is not reliable.
+    if !skylight::visible_spaces().contains(&source) {
+        mission_control::ensure_closed().map_err(|e| Unavailable(e.into()))?;
+        go_to(source).map_err(Unavailable)?;
+    }
+    // A minimized window has no thumbnail.
+    let element = if window.minimized {
+        mission_control::ensure_closed().map_err(|e| Unavailable(e.into()))?;
+        let element = element_for(window).ok_or_else(|| Unavailable(not_accessible(window)))?;
+        set_minimized(&element, false).map_err(Unavailable)?;
+        Some(element)
+    } else {
+        None
+    };
+    let carried = mission_control::open()
+        .map_err(|e| Unavailable(e.into()))
+        .and_then(|()| {
+            mission_control::carry_window(display_id, window.pid, window.window_id, target)
+        });
+    if carried.is_err()
+        && let Some(element) = &element
+    {
+        // Leave it as it was found rather than open on the wrong desktop.
+        mission_control::ensure_closed().map_err(|e| Failed(e.into()))?;
+        set_minimized(element, true).map_err(Failed)?;
+    }
+    carried
+}
+
+fn move_by_title_bar(window: &LiveWindow, target: u64) -> Result<(), Reason> {
     let source = *window.spaces.first().ok_or(Reason::OnNoDesktop)?;
     let target_number = skylight::desktop_number(target).ok_or(Reason::TargetDesktopGone)?;
     if target_number > MAX_SHORTCUT_DESKTOP {
@@ -207,7 +322,7 @@ fn move_window(window: &LiveWindow, target: u64) -> Result<(), Reason> {
         });
     }
     go_to(source)?;
-    let element = element_for(window).ok_or(Reason::NotAccessible)?;
+    let element = element_for(window).ok_or_else(|| not_accessible(window))?;
     if !window.minimized {
         return carry(window, &element, target, target_number);
     }
@@ -276,7 +391,7 @@ fn set_minimized(element: &AXUIElement, minimized: bool) -> Result<(), Reason> {
 }
 
 fn place(window: &LiveWindow, saved: &WindowSnapshot) -> Result<(), Reason> {
-    let element = element_for(window).ok_or(Reason::NotAccessible)?;
+    let element = element_for(window).ok_or_else(|| not_accessible(window))?;
     // A minimized window ignores frame changes until it is back.
     set_minimized(&element, false)?;
     let size = CGSize {
@@ -589,10 +704,13 @@ pub fn restore(
 
     let mut moved = vec![false; pairs.len()];
     let mut stuck = vec![false; pairs.len()];
-    for (i, (saved, target, window)) in pairs.iter().enumerate() {
-        if window.spaces == [*target] {
-            continue;
-        }
+    let mut to_move: Vec<usize> = (0..pairs.len())
+        .filter(|&i| pairs[i].2.spaces != [pairs[i].1])
+        .collect();
+    // Windows from the same desktop are carried in one visit to it.
+    to_move.sort_by_key(|&i| pairs[i].2.spaces.first().copied());
+    for i in to_move {
+        let (saved, target, window) = &pairs[i];
         if dry_run {
             outcome.planned.push(format!(
                 "move {} to desktop {}",
@@ -615,6 +733,8 @@ pub fn restore(
             }
         }
     }
+    mission_control::ensure_closed()
+        .map_err(|detail| SpatireError::MissionControlStuck { detail })?;
 
     for (i, (saved, _, window)) in pairs.iter().enumerate() {
         // The saved frame belongs to the other desktop's arrangement; applying it here would
@@ -622,10 +742,15 @@ pub fn restore(
         if stuck[i] {
             continue;
         }
-        // A carried window lands wherever the drag let go, so its old frame no longer holds.
-        let in_place = !moved[i]
-            && window.minimized == saved.minimized
-            && window.frame.distance(&saved.frame) <= 1.0;
+        // Moving brings a minimized window back, and a title-bar drag leaves the window wherever
+        // the drag let go; a thumbnail drag keeps the frame.
+        let (frame, minimized) = if moved[i] {
+            (current_frame(window.window_id), false)
+        } else {
+            (Some(window.frame), window.minimized)
+        };
+        let in_place =
+            minimized == saved.minimized && frame.is_some_and(|f| f.distance(&saved.frame) <= 1.0);
         if in_place {
             continue;
         }

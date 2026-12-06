@@ -20,7 +20,9 @@ Every probe is a subcommand of the `spatire` CLI (`crates/spatire-cli`). The imp
 | Move another app's window to another Space | `SLSMoveWindowsToManagedSpace` | Does not work (returns, window stays). |
 | | Compat id (`SLSSpaceSetCompatID` + `SLSSetWindowListWorkspace`, tag 0x79616265) | Does not work. |
 | | `SLSBridgedMoveWindowsToManagedSpaceOperation` with `performWithWMBridgeDelegate`, `invokeFallback`, or the file-static `SLSPerformAsynchronousBridgedWindowManagementOperation` | Does not work in any of the three forms. |
-| | Hold the title bar with synthesized mouse events and press the desktop hot key | **Works.** |
+| | Hold the title bar with synthesized mouse events and press the desktop hot key | Works, but not for every app (see below). |
+| | Drag the window's thumbnail in Mission Control onto a desktop of the Spaces bar, with synthesized mouse events | **Works.** The window keeps its frame. |
+| | Minimize, switch desktops, unminimize | Does not work: the window comes back on its own desktop. |
 | Create a desktop | Mission Control's "add desktop" button, pressed through AX | **Works.** |
 | Remove a desktop | Mission Control's `AXRemoveDesktop` action | Present; not exercised. |
 | Finder window folder and bounds | Accessibility | Not available (`AXDocument` has no value; the title-bar proxy has no URL). |
@@ -35,7 +37,7 @@ Every probe is a subcommand of the `spatire` CLI (`crates/spatire-cli`). The imp
 
 ## What the working methods need
 
-**Moving a window by drag.** The window must be on the Space that is on screen, so the restore first
+**Moving a window by its title bar.** The window must be on the Space that is on screen, so the restore first
 switches to the window's Space. Then:
 
 - Raise it (`AXFrontmost` on the app, `AXRaise` on the window) so nothing covers the title bar.
@@ -52,6 +54,46 @@ every synthesized click arrives as a Control-click and no drag starts.
 
 The drag needs the Accessibility permission. It moves the pointer and flips the screen through
 Spaces while it runs.
+
+**Moving a window through Mission Control.** Mission Control shows thumbnails of the windows of
+the desktop on screen only, so the restore first switches to the window's desktop (with Mission
+Control closed: switching while it is open is not relied on) and brings a minimized window back.
+Then, with Mission Control open:
+
+- Find the thumbnail by window id: while Mission Control is open, `CGWindowListCopyWindowInfo`
+  reports a window's bounds as its thumbnail's rectangle (within 2 points of the thumbnail's AX
+  frame). Its title is not needed. The press is made only if one of the thumbnail buttons of
+  `mc.display` (identified as `<bundle id>.space.<space id>`, one per window of every desktop)
+  has that rectangle: windows Mission Control leaves out, such as Chrome's extension bubbles, keep
+  their own bounds, and a press there would pick up another window's thumbnail.
+- Find the target among the `mc.spaces.list` buttons by its position on the display, and check
+  that the digits of its title ("Desktop 5", "デスクトップ5") are its number among the display's
+  desktops.
+- Press on the thumbnail's center and glide to the top edge under the button. The Spaces bar is
+  collapsed until a drag reaches it and then expands, moving the buttons, so the button's position
+  is read again after 0.4 s.
+- Glide to the button's `AXPosition` and hold still 0.4 s before releasing. The button's
+  `AXPosition` is the center of its thumbnail, not its corner. Dropping at position + size / 2
+  lands on the "new full-screen space" slot and makes the window full screen.
+- Mission Control stays open after the drop, so the next window of the same desktop is carried in
+  the same session. One window takes about 2.5 s; opening Mission Control about 0.7 s.
+
+A drop that makes the window full screen is undone by setting `AXFullScreen` to false on the
+window. That fails while Mission Control is open and works once it is closed. The window then
+lands on the first desktop, not on the one it came from, and that desktop comes on screen.
+
+The thumbnail drag needs no accessibility element for the window. It needs the Accessibility
+permission for the synthesized events and the Spaces bar, and it moves the pointer.
+
+**Why the title-bar drag is only the fallback.** Measured on the windows of a real session, the
+title-bar drag failed for Discord, Teams, Chrome, VS Code, Claude and Antigravity. Whether a spot
+starts a window drag cannot be told from accessibility: `AXWebArea` and `AXGroup` spots can drag
+while the gaps of VS Code's `AXToolbar` do not, and Electron windows lag 26–30 points behind the
+pointer.
+
+**Apps that hide windows of other desktops.** Calculator lists its window through neither
+`AXWindows` nor the remote-token scan while the window is on a desktop that is not on screen; both
+find it once its desktop is shown.
 
 **Mission Control.** On macOS 27, the WindowManager process (`com.apple.WindowManager`) draws
 Mission Control. The `mc.display` groups are direct children of its application element. The
@@ -119,7 +161,6 @@ has already dropped it.
 ## Not yet measured
 
 - Several displays, and the "Displays have separate Spaces" setting. Desktop hot keys count desktops
-  across displays, and only 16 exist.
+  across displays, and only 16 exist. Mission Control is taken to number desktops per display.
 - Fullscreen Spaces as a source or target.
 - Window titles from `CGWindowList` without Screen Recording.
-- Apps whose title bar is entirely custom (Electron, browsers with tabs in the title bar).

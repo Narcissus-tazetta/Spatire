@@ -146,6 +146,44 @@ fn main() {
                 mission_control::wait_until_open(true, Duration::from_secs(3))
             );
         }
+        "mc-move" => {
+            // mc-move [--miss dx dy] <window-id> <desktop> [<window-id> <desktop> ...]
+            let mut rest = &args[1..];
+            let mut miss = objc2_core_foundation::CGPoint { x: 0.0, y: 0.0 };
+            if rest.first().map(String::as_str) == Some("--miss") {
+                miss.x = rest[1].parse().expect("dx");
+                miss.y = rest[2].parse().expect("dy");
+                rest = &rest[3..];
+            }
+            let desktops: Vec<u64> = skylight::displays()
+                .iter()
+                .flat_map(|d| d.spaces.iter())
+                .filter(|s| s.kind == 0)
+                .map(|s| s.id)
+                .collect();
+            let started = std::time::Instant::now();
+            mission_control::open().expect("open Mission Control");
+            println!("opened in {:?}", started.elapsed());
+            for pair in rest.chunks(2) {
+                let window: u32 = pair[0].parse().expect("window id");
+                let number: usize = pair[1].parse().expect("desktop number");
+                let target = desktops[number - 1];
+                let pid = windows::all_window_info()
+                    .into_iter()
+                    .find(|w| w["kCGWindowNumber"].as_u64() == Some(u64::from(window)))
+                    .and_then(|w| w["kCGWindowOwnerPID"].as_i64())
+                    .expect("window not found") as i32;
+                let one = std::time::Instant::now();
+                let result = mission_control::carry_window_off_by(None, pid, window, target, miss);
+                println!(
+                    "{window} -> desktop {number}: {result:?} in {:?}, now on {:?}",
+                    one.elapsed(),
+                    skylight::spaces_for_window(window)
+                );
+            }
+            mission_control::ensure_closed().expect("close Mission Control");
+            println!("total {:?}", started.elapsed());
+        }
         "mc-dump" => {
             let opened = mission_control::mission_control_root().is_none();
             if opened {

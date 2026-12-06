@@ -44,7 +44,10 @@ pub enum Reason {
         desktop: u32,
     },
     OnNoDesktop,
-    NotAccessible,
+    /// `detail` says where the window was looked for, to tell apart why it was missing.
+    NotAccessible {
+        detail: String,
+    },
     CouldNotRaise {
         detail: String,
     },
@@ -64,6 +67,14 @@ pub enum Reason {
     },
     NewWindowDidNotAppear,
     FullScreenNoShortcut,
+    /// Mission Control showed no thumbnail for the window.
+    NoThumbnail,
+    /// The thumbnail was dropped on the desktop but the window stayed where it was.
+    DidNotLand,
+    /// The drop made the window full screen; it was taken out of full screen again.
+    TurnedFullScreenUndone,
+    /// The drop made the window full screen and it could not be taken out again.
+    LeftInFullScreen,
     Other {
         detail: String,
     },
@@ -72,6 +83,14 @@ pub enum Reason {
 impl From<String> for Reason {
     fn from(detail: String) -> Self {
         Self::Other { detail }
+    }
+}
+
+impl From<&str> for Reason {
+    fn from(detail: &str) -> Self {
+        Self::Other {
+            detail: detail.to_owned(),
+        }
     }
 }
 
@@ -90,9 +109,10 @@ impl fmt::Display for Reason {
                 write!(f, "desktop {desktop} did not come on screen")
             }
             Self::OnNoDesktop => f.write_str("the window is on no desktop"),
-            Self::NotAccessible => {
-                f.write_str("the app does not expose the window to accessibility")
-            }
+            Self::NotAccessible { detail } => write!(
+                f,
+                "the app does not expose the window to accessibility ({detail})"
+            ),
             Self::CouldNotRaise { detail } => {
                 write!(f, "could not bring the window to the front ({detail})")
             }
@@ -114,6 +134,16 @@ impl fmt::Display for Reason {
             Self::FullScreenNoShortcut => {
                 f.write_str("it was a full-screen app, which has no shortcut to switch to")
             }
+            Self::NoThumbnail => f.write_str("Mission Control showed no thumbnail for the window"),
+            Self::DidNotLand => {
+                f.write_str("the window stayed put after being dropped on the desktop")
+            }
+            Self::TurnedFullScreenUndone => f.write_str(
+                "the drop made the window full screen; it was taken out of full screen again",
+            ),
+            Self::LeftInFullScreen => f.write_str(
+                "the drop made the window full screen and it could not be taken out again",
+            ),
             Self::Other { detail } => f.write_str(detail),
         }
     }

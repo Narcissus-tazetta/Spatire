@@ -66,6 +66,10 @@
 "ended at %@,%@ %@×%@" = "位置 %1$@,%2$@・大きさ %3$@×%4$@ で止まりました";
 "the new window did not show up" = "新しいウィンドウが現れませんでした";
 "it was a full-screen app, which has no shortcut to switch to" = "元の画面はフルスクリーンのアプリで、切り替えるショートカットがありません";
+"Mission Control showed no thumbnail for the window" = "Mission Control にウィンドウのサムネイルが表示されませんでした";
+"the window stayed put after being dropped on the desktop" = "デスクトップにドロップしてもウィンドウが移りませんでした";
+"the drop made the window full screen; it was taken out of full screen again" = "ドロップでウィンドウがフルスクリーンになったため、元に戻しました";
+"the drop made the window full screen and it could not be taken out again" = "ドロップでウィンドウがフルスクリーンになり、元に戻せませんでした";
 "an unexpected error occurred" = "予期しないエラーが起きました";
 "Display %@ is not connected." = "ディスプレイ %@ が接続されていません。";
 "%@ was in full screen and was left as is." = "%@はフルスクリーンだったため、そのままにしました。";

@@ -34,8 +34,8 @@ extension Reason {
             String(localized: "desktop \(number(desktop)) did not come on screen")
         case .onNoDesktop:
             String(localized: "the window is on no desktop")
-        case .notAccessible:
-            String(localized: "the app does not expose the window to accessibility")
+        case .notAccessible(let detail):
+            withDetail(String(localized: "the app does not expose the window to accessibility"), detail)
         case .couldNotRaise(let detail):
             withDetail(String(localized: "could not bring the window to the front"), detail)
         case .noFrame:
@@ -59,6 +59,14 @@ extension Reason {
             String(localized: "the new window did not show up")
         case .fullScreenNoShortcut:
             String(localized: "it was a full-screen app, which has no shortcut to switch to")
+        case .noThumbnail:
+            String(localized: "Mission Control showed no thumbnail for the window")
+        case .didNotLand:
+            String(localized: "the window stayed put after being dropped on the desktop")
+        case .turnedFullScreenUndone:
+            String(localized: "the drop made the window full screen; it was taken out of full screen again")
+        case .leftInFullScreen:
+            String(localized: "the drop made the window full screen and it could not be taken out again")
         case .other(let detail):
             withDetail(String(localized: "an unexpected error occurred"), detail)
         }
