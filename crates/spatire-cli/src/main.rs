@@ -1,9 +1,10 @@
 use serde_json::{Value, json};
 use std::time::Duration;
 
+use spatire_core::api;
+use spatire_core::store::Store;
 use spatire_core::sys::space_ops::{self, MoveMethod};
 use spatire_core::sys::{ax, mission_control, private::private, skylight, windows};
-use spatire_core::{api, store};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -623,76 +624,111 @@ fn main() {
                 }
             }
         }
-        "save" => match api::save_current_layout() {
-            Ok(s) => {
-                println!("saved {} desktop(s), {} window(s)", s.desktops, s.windows);
-                for w in s.warnings {
-                    println!("warning: {w}");
+        "save" => {
+            // save <name>: overwrites the preset of that name, or makes a new one.
+            let name = args.get(1).unwrap_or_else(|| usage("save <preset name>"));
+            let target = match preset_named(name) {
+                Some(id) => api::SaveTarget::Preset { id },
+                None => api::SaveTarget::NewPreset { name: name.clone() },
+            };
+            match api::save_current_layout(target) {
+                Ok(s) => {
+                    println!("saved {} desktop(s), {} window(s)", s.desktops, s.windows);
+                    for w in s.warnings {
+                        println!("warning: {w}");
+                    }
+                    if s.desktops_reorder_automatically {
+                        println!(
+                            "note: macOS rearranges desktops by most recent use, so their order will drift; \
+                             `spatire dock-reorder off` turns that off"
+                        );
+                    }
                 }
-                if s.desktops_reorder_automatically {
-                    println!(
-                        "note: macOS rearranges desktops by most recent use, so their order will drift; \
-                         `spatire dock-reorder off` turns that off"
-                    );
-                }
+                Err(e) => fail(e),
             }
-            Err(e) => fail(e),
-        },
-        "saved" => match store::load(&store::default_path()) {
-            Ok(snapshot) => {
-                for (d, display) in snapshot.displays.iter().enumerate() {
-                    println!("display {} {}", d + 1, display.uuid);
-                    for (i, space) in display.spaces.iter().enumerate() {
-                        println!("  {:>2} {:?} {}", i + 1, space.kind, space.uuid);
-                        for w in &space.windows {
-                            let f = w.frame;
-                            println!(
-                                "       {} {:?} #{} {:.0},{:.0} {:.0}x{:.0}{}{}",
-                                w.app_name,
-                                w.title.as_deref().unwrap_or(""),
-                                w.window_id,
-                                f.x,
-                                f.y,
-                                f.width,
-                                f.height,
-                                if w.minimized { " minimized" } else { "" },
-                                w.finder_path
-                                    .as_deref()
-                                    .map(|p| format!(" {p}"))
-                                    .unwrap_or_default(),
-                            );
-                        }
+        }
+        "saved" => {
+            let Some(name) = args.get(1) else {
+                for p in api::list_presets().unwrap_or_else(|e| fail(e)) {
+                    println!("{:>3} {} (saved at {:?})", p.id, p.name, p.saved_at);
+                }
+                return;
+            };
+            let id = preset_named(name).unwrap_or_else(|| no_preset(name));
+            let snapshot = Store::default_location()
+                .load(id)
+                .unwrap_or_else(|e| fail(e));
+            for (d, display) in snapshot.displays.iter().enumerate() {
+                println!("display {} {}", d + 1, display.uuid);
+                for (i, space) in display.spaces.iter().enumerate() {
+                    println!("  {:>2} {:?} {}", i + 1, space.kind, space.uuid);
+                    for w in &space.windows {
+                        let f = w.frame;
+                        println!(
+                            "       {} {:?} #{} {:.0},{:.0} {:.0}x{:.0}{}{}",
+                            w.app_name,
+                            w.title.as_deref().unwrap_or(""),
+                            w.window_id,
+                            f.x,
+                            f.y,
+                            f.width,
+                            f.height,
+                            if w.minimized { " minimized" } else { "" },
+                            w.finder_path
+                                .as_deref()
+                                .map(|p| format!(" {p}"))
+                                .unwrap_or_default(),
+                        );
                     }
                 }
             }
-            Err(e) => fail(e),
-        },
-        "restore" => match api::restore_saved_layout(
-            args.iter().any(|a| a == "--dry-run"),
-            !args.iter().any(|a| a == "--no-finder"),
-            !args.iter().any(|a| a == "--no-launch"),
-        ) {
-            Ok(r) => {
-                println!(
-                    "created {} desktop(s), launched {} app(s), reopened {} Finder window(s), moved {} window(s), placed {} window(s)",
-                    r.created_desktops,
-                    r.launched_apps,
-                    r.reopened_windows,
-                    r.moved_windows,
-                    r.placed_windows
-                );
-                for step in r.planned {
-                    println!("plan: {step}");
+        }
+        "restore" => {
+            let name = args
+                .get(1)
+                .filter(|a| !a.starts_with("--"))
+                .unwrap_or_else(|| {
+                    usage("restore <preset name> [--dry-run] [--no-finder] [--no-launch]")
+                });
+            let id = preset_named(name).unwrap_or_else(|| no_preset(name));
+            match api::restore_preset(
+                id,
+                args.iter().any(|a| a == "--dry-run"),
+                !args.iter().any(|a| a == "--no-finder"),
+                !args.iter().any(|a| a == "--no-launch"),
+            ) {
+                Ok(r) => {
+                    println!(
+                        "created {} desktop(s), launched {} app(s), reopened {} Finder window(s), moved {} window(s), placed {} window(s)",
+                        r.created_desktops,
+                        r.launched_apps,
+                        r.reopened_windows,
+                        r.moved_windows,
+                        r.placed_windows
+                    );
+                    for step in r.planned {
+                        println!("plan: {step}");
+                    }
+                    for problem in r.problems {
+                        println!("problem: {problem}");
+                    }
                 }
-                for problem in r.problems {
-                    println!("problem: {problem}");
-                }
+                Err(e) => fail(e),
             }
-            Err(e) => fail(e),
-        },
+        }
+        "settle" => {
+            // settle [quiet seconds] [timeout seconds]: the wait automatic restores make at login.
+            let quiet: u32 = args.get(1).map_or(5, |s| s.parse().expect("quiet seconds"));
+            let timeout: u32 = args
+                .get(2)
+                .map_or(60, |s| s.parse().expect("timeout seconds"));
+            let started = std::time::Instant::now();
+            let settled = api::wait_for_windows_to_settle(quiet, timeout);
+            println!("settled={settled} after {:?}", started.elapsed());
+        }
         _ => {
             eprintln!(
-                "usage: spatire <save|saved|restore [--dry-run] [--no-finder] [--no-launch]|launch <bundle-id>...|private|spaces|windows [--all]|...>"
+                "usage: spatire <save <preset>|saved [preset]|restore <preset> [--dry-run] [--no-finder] [--no-launch]|settle [quiet] [timeout]|launch <bundle-id>...|private|spaces|windows [--all]|...>"
             );
             std::process::exit(2);
         }
@@ -754,6 +790,24 @@ fn window_rows(all_layers: bool) -> Vec<Value> {
             })
         })
         .collect()
+}
+
+fn preset_named(name: &str) -> Option<u64> {
+    api::list_presets()
+        .unwrap_or_else(|e| fail(e))
+        .into_iter()
+        .find(|p| p.name == name.trim())
+        .map(|p| p.id)
+}
+
+fn no_preset(name: &str) -> ! {
+    eprintln!("error: no preset named {name}");
+    std::process::exit(1);
+}
+
+fn usage(text: &str) -> ! {
+    eprintln!("usage: spatire {text}");
+    std::process::exit(2);
 }
 
 fn fail(error: spatire_core::error::SpatireError) -> ! {

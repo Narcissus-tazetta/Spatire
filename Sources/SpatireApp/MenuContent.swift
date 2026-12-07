@@ -1,3 +1,4 @@
+import SpatireCore
 import SwiftUI
 
 struct MenuContent: View {
@@ -10,25 +11,46 @@ struct MenuContent: View {
             Divider()
         }
 
-        Button(action: model.save) {
+        Menu {
+            ForEach(model.presetList, id: \.id) { preset in
+                Button(preset.name) { model.save(to: preset.id) }
+            }
+            if !model.presetList.isEmpty {
+                Divider()
+            }
+            Button("New Preset…", action: model.saveAsNewPreset)
+        } label: {
             if model.activity == .saving {
                 Text("Saving…")
             } else {
-                Text("Save Current Layout")
+                Text("Save Current Layout To")
             }
         }
         .disabled(model.activity != .idle)
 
-        Button(action: model.restore) {
-            if model.activity == .restoring {
-                Text("Restoring…")
-            } else {
-                Text("Restore Saved Layout")
+        Menu {
+            ForEach(model.presetList, id: \.id) { preset in
+                Button {
+                    model.restore(preset.id)
+                } label: {
+                    Text(preset.name)
+                    if let savedAt = preset.savedAt {
+                        Text(
+                            Date(timeIntervalSince1970: TimeInterval(savedAt)).formatted(
+                                date: .abbreviated, time: .shortened))
+                    }
+                }
+            }
+        } label: {
+            switch model.activity {
+            case .waitingToRestore: Text("Waiting to Restore…")
+            case .restoring: Text("Restoring…")
+            default: Text("Restore Preset")
             }
         }
-        .disabled(model.activity != .idle || !hasSavedLayout)
+        .disabled(model.activity != .idle || model.presetList.isEmpty)
 
-        savedLayoutLabel
+        presetsLabel
 
         Divider()
 
@@ -50,20 +72,16 @@ struct MenuContent: View {
         .disabled(model.activity != .idle)
     }
 
-    private var hasSavedLayout: Bool {
-        if case .saved = model.savedLayout { true } else { false }
-    }
-
-    @ViewBuilder private var savedLayoutLabel: some View {
-        switch model.savedLayout {
+    @ViewBuilder private var presetsLabel: some View {
+        switch model.presets {
         case .unknown:
             EmptyView()
-        case .none:
+        case .loaded(let list) where list.isEmpty:
             Text("Not saved yet")
-        case .saved(let date):
-            Text("Last saved: \(date.formatted(date: .abbreviated, time: .shortened))")
+        case .loaded:
+            EmptyView()
         case .unreadable:
-            Text("Saved layout cannot be read")
+            Text("Presets cannot be read")
         }
     }
 }

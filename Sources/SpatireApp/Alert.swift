@@ -29,6 +29,21 @@ enum Alert {
         return (accepted, alert.suppressionButton?.state == .on)
     }
 
+    /// Asks for a line of text; returns nil when cancelled.
+    static func prompt(title: String, message: String, text: String, actionTitle: String)
+        -> String?
+    {
+        let alert = make(
+            title: title, message: message, buttons: [actionTitle, String(localized: "Cancel")])
+        let field = NSTextField(string: text)
+        field.frame = NSRect(x: 0, y: 0, width: 260, height: 24)
+        alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+        NSApp.activate()
+        guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+        return field.stringValue
+    }
+
     private static func make(title: String, message: String, buttons: [String]) -> NSAlert {
         let alert = NSAlert()
         alert.messageText = title

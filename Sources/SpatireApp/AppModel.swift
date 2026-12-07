@@ -6,13 +6,12 @@ import SpatireCore
 @Observable
 final class AppModel {
     enum Activity: Equatable {
-        case idle, saving, restoring, changingDockSettings
+        case idle, saving, waitingToRestore, restoring, changingDockSettings
     }
 
-    enum SavedLayout: Equatable {
+    enum Presets: Equatable {
         case unknown
-        case none
-        case saved(Date)
+        case loaded([PresetInfo])
         case unreadable
     }
 
@@ -25,7 +24,7 @@ final class AppModel {
     }
     /// Called each time a save, restore or Dock change has finished.
     @ObservationIgnored var onIdle: (() -> Void)?
-    private(set) var savedLayout = SavedLayout.unknown
+    private(set) var presets = Presets.unknown
     private(set) var isTrusted: Bool
     private(set) var launchesAtLogin: Bool
     var reopensFinderWindows: Bool {
@@ -34,6 +33,16 @@ final class AppModel {
     var launchesClosedApps: Bool {
         didSet { UserDefaults.standard.set(launchesClosedApps, forKey: Self.launchClosedAppsKey) }
     }
+    /// The preset restored once after the Mac starts; nil turns that off.
+    var autoRestorePresetID: UInt64? {
+        didSet {
+            if let autoRestorePresetID {
+                UserDefaults.standard.set(Int(autoRestorePresetID), forKey: Self.autoRestorePresetKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: Self.autoRestorePresetKey)
+            }
+        }
+    }
 
     @ObservationIgnored private var trustWatch: Task<Void, Never>?
     @ObservationIgnored private var approvalWatch: Task<Void, Never>?
@@ -41,6 +50,8 @@ final class AppModel {
     private static let reopenFinderWindowsKey = "reopenFinderWindows"
     private static let launchClosedAppsKey = "launchClosedApps"
     private static let skipReorderingNoticeKey = "skipReorderingNotice"
+    private static let autoRestorePresetKey = "autoRestorePresetID"
+    private static let lastLaunchBootTimeKey = "lastLaunchBootTime"
     private static let accessibilitySettings = URL(
         string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!
 
@@ -51,10 +62,17 @@ final class AppModel {
             UserDefaults.standard.object(forKey: Self.reopenFinderWindowsKey) as? Bool ?? true
         launchesClosedApps =
             UserDefaults.standard.object(forKey: Self.launchClosedAppsKey) as? Bool ?? true
+        autoRestorePresetID =
+            (UserDefaults.standard.object(forKey: Self.autoRestorePresetKey) as? Int).map(UInt64.init)
+        let firstLaunchSinceBoot = Self.recordLaunch()
         if !isTrusted {
             watchTrust()
         }
-        Task { await loadSavedLayout() }
+        Task { await startUp(firstLaunchSinceBoot: firstLaunchSinceBoot) }
+    }
+
+    var presetList: [PresetInfo] {
+        if case .loaded(let list) = presets { list } else { [] }
     }
 
     var launchAtLogin: Bool {
@@ -67,21 +85,45 @@ final class AppModel {
         watchTrust()
     }
 
-    func save() {
+    func save(to id: UInt64) {
+        run(save: .preset(id: id))
+    }
+
+    func saveAsNewPreset() {
+        guard activity == .idle else { return }
+        var name = defaultPresetName()
+        while true {
+            guard
+                let entered = Alert.prompt(
+                    title: String(localized: "Save as a New Preset"),
+                    message: String(localized: "Name the preset for the current layout."),
+                    text: name, actionTitle: String(localized: "Save"))
+            else { return }
+            name = entered.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let problem = nameProblem(name, renaming: nil) {
+                Alert.show(title: problem, message: "")
+                continue
+            }
+            break
+        }
+        run(save: .newPreset(name: name))
+    }
+
+    private func run(save target: SaveTarget) {
         guard activity == .idle else { return }
         activity = .saving
         Task {
             let result: Result<SaveSummary, any Error>
             do {
-                result = .success(try await Core.save())
+                result = .success(try await Core.save(to: target))
             } catch {
                 result = .failure(error)
             }
             // Alerts are modal; the menu must not stay disabled behind one.
             activity = .idle
+            await reloadPresets()
             switch result {
             case .success(let summary):
-                savedLayout = .saved(Date(timeIntervalSince1970: TimeInterval(summary.savedAt)))
                 if !summary.warnings.isEmpty {
                     Alert.show(
                         title: String(localized: "The layout was saved, with some gaps"),
@@ -98,30 +140,157 @@ final class AppModel {
         }
     }
 
-    func restore() {
+    func restore(_ id: UInt64) {
         guard activity == .idle else { return }
+        activity = .restoring
+        Task { await runRestore(id) }
+    }
+
+    private func runRestore(_ id: UInt64) async {
         activity = .restoring
         let reopenFinderWindows = reopensFinderWindows
         let launchApps = launchesClosedApps
-        Task {
-            let result: Result<RestoreReport, any Error>
-            do {
-                result = .success(try await Core.restore(
-                        reopenFinderWindows: reopenFinderWindows, launchApps: launchApps))
-            } catch {
-                result = .failure(error)
+        let result: Result<RestoreReport, any Error>
+        do {
+            result = .success(
+                try await Core.restore(
+                    id, reopenFinderWindows: reopenFinderWindows, launchApps: launchApps))
+        } catch {
+            result = .failure(error)
+        }
+        activity = .idle
+        switch result {
+        case .success(let report):
+            if !report.problems.isEmpty {
+                Alert.show(
+                    title: String(localized: "Some windows could not be restored"),
+                    items: report.problems.map(\.text))
             }
-            activity = .idle
-            switch result {
-            case .success(let report):
-                if !report.problems.isEmpty {
-                    Alert.show(
-                        title: String(localized: "Some windows could not be restored"),
-                        items: report.problems.map(\.text))
-                }
-            case .failure(let error):
+        case .failure(let error):
+            present(error)
+        }
+    }
+
+    /// Returns whether the preset now has the name.
+    func rename(_ id: UInt64, to name: String) async -> Bool {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let problem = nameProblem(name, renaming: id) {
+            Alert.show(title: problem, message: "")
+            return false
+        }
+        do {
+            try await Core.rename(id, to: name)
+        } catch {
+            present(error)
+            await reloadPresets()
+            return false
+        }
+        await reloadPresets()
+        return true
+    }
+
+    func delete(_ preset: PresetInfo) {
+        let confirmed = Alert.ask(
+            title: String(localized: "Delete “\(preset.name)”?"),
+            message: String(localized: "The saved layout is deleted. This cannot be undone."),
+            actionTitle: String(localized: "Delete"))
+        guard confirmed else { return }
+        Task {
+            do {
+                try await Core.delete(preset.id)
+            } catch {
                 present(error)
             }
+            if autoRestorePresetID == preset.id {
+                autoRestorePresetID = nil
+            }
+            await reloadPresets()
+        }
+    }
+
+    /// Why a preset cannot take the name, or nil when it can. The core checks again; this only
+    /// lets the person fix the name before the screen is read.
+    private func nameProblem(_ name: String, renaming: UInt64?) -> String? {
+        if name.isEmpty {
+            return String(localized: "Enter a name for the preset.")
+        }
+        if presetList.contains(where: { $0.name == name && $0.id != renaming }) {
+            return String(localized: "A preset named “\(name)” already exists.")
+        }
+        return nil
+    }
+
+    private func defaultPresetName() -> String {
+        let names = Set(presetList.map(\.name))
+        var number = presetList.count + 1
+        while names.contains(String(localized: "Layout \(String(number))")) {
+            number += 1
+        }
+        return String(localized: "Layout \(String(number))")
+    }
+
+    /// Records this launch's boot and returns whether it is Spatire's first launch since the Mac
+    /// started. Recorded even when automatic restore is off, so turning it on later does not make
+    /// the next relaunch of Spatire (an update, say) look like a restart.
+    private static func recordLaunch() -> Bool {
+        guard let boot = bootTime() else { return false }
+        let defaults = UserDefaults.standard
+        let previous = defaults.object(forKey: lastLaunchBootTimeKey) as? Int
+        defaults.set(Int(boot), forKey: lastLaunchBootTimeKey)
+        return previous != Int(boot)
+    }
+
+    private func startUp(firstLaunchSinceBoot: Bool) async {
+        do {
+            try await Core.migrate(name: String(localized: "Default"))
+        } catch {
+            present(error)
+        }
+        let loadError = await reloadPresets()
+        if firstLaunchSinceBoot {
+            restoreAfterStartup(loadError: loadError)
+        }
+    }
+
+    /// Every way this can decline to restore says so: a restore that silently did not happen
+    /// looks like one that failed to move anything.
+    private func restoreAfterStartup(loadError: (any Error)?) {
+        guard let id = autoRestorePresetID else { return }
+        let title = String(localized: "The layout was not restored after the restart")
+        if let loadError {
+            Alert.show(
+                title: title,
+                message: withDetail(String(localized: "The presets cannot be read."), "\(loadError)"))
+            return
+        }
+        guard presetList.contains(where: { $0.id == id }) else {
+            autoRestorePresetID = nil
+            Alert.show(
+                title: title,
+                message: String(
+                    localized: "The preset chosen in Settings no longer exists. Choose another one there."))
+            return
+        }
+        guard isTrusted else {
+            let open = Alert.ask(
+                title: title,
+                message: String(
+                    localized:
+                        "Spatire needs Accessibility access. Turn on Spatire in the list that Open System Settings shows."
+                ),
+                actionTitle: String(localized: "Open System Settings"))
+            if open {
+                NSWorkspace.shared.open(Self.accessibilitySettings)
+            }
+            return
+        }
+        guard activity == .idle else { return }
+        activity = .waitingToRestore
+        Task {
+            // macOS is still reopening the apps and windows of the last session; windows that
+            // show up after the restore would stay where macOS put them.
+            _ = await Core.waitForWindowsToSettle()
+            await runRestore(id)
         }
     }
 
@@ -131,7 +300,9 @@ final class AppModel {
         let choice = Alert.offer(
             title: String(localized: "macOS rearranges your desktops"),
             message: String(
-                localized: "“Automatically rearrange Spaces based on most recent use” is on, so the order of your desktops changes as you use them, and Spatire cannot put it back. Windows still return to their own desktops.\n\nTurn it off? The Dock restarts; your desktops and windows stay as they are."),
+                localized:
+                    "“Automatically rearrange Spaces based on most recent use” is on, so the order of your desktops changes as you use them, and Spatire cannot put it back. Windows still return to their own desktops.\n\nTurn it off? The Dock restarts; your desktops and windows stay as they are."
+            ),
             actionTitle: String(localized: "Turn Off"),
             laterTitle: String(localized: "Not Now"))
         if choice.suppress {
@@ -153,21 +324,15 @@ final class AppModel {
         }
     }
 
-    private func loadSavedLayout() async {
-        let loaded: SavedLayout
+    /// Returns the error when the presets cannot be read.
+    @discardableResult
+    private func reloadPresets() async -> (any Error)? {
         do {
-            loaded =
-                if let summary = try await Core.savedInfo() {
-                    .saved(Date(timeIntervalSince1970: TimeInterval(summary.savedAt)))
-                } else {
-                    .none
-                }
+            presets = .loaded(try await Core.presets())
+            return nil
         } catch {
-            loaded = .unreadable
-        }
-        // A save or restore that finished first knows better than this older read.
-        if savedLayout == .unknown {
-            savedLayout = loaded
+            presets = .unreadable
+            return error
         }
     }
 
@@ -242,13 +407,16 @@ final class AppModel {
                 message: withDetail(
                     String(localized: "A macOS update removed functions Spatire needs. Check for a newer Spatire."),
                     names))
-        case .NothingSaved:
-            savedLayout = .none
+        case .PresetNotFound:
+            Task { await reloadPresets() }
             Alert.show(
-                title: String(localized: "No layout has been saved yet"),
-                message: String(localized: "Choose Save Current Layout first."))
+                title: String(localized: "The preset no longer exists"),
+                message: String(localized: "It may have been deleted while Spatire was working."))
+        case .PresetNameEmpty:
+            Alert.show(title: String(localized: "Enter a name for the preset."), message: "")
+        case .PresetNameTaken(let name):
+            Alert.show(title: String(localized: "A preset named “\(name)” already exists."), message: "")
         case .UnreadableSnapshot(let path, let detail):
-            savedLayout = .unreadable
             Alert.show(
                 title: String(localized: "The saved layout cannot be read"),
                 message: withDetail(path, detail))

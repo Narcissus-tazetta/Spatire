@@ -43,3 +43,36 @@ pub fn wait_until_settled(timeout: Duration) -> bool {
     }
     false
 }
+
+/// Waits until the app windows (their ids and frames) have not changed for `quiet`, polling every
+/// half second. Meant for login, while macOS is still reopening apps and their windows. Returns
+/// false on timeout.
+pub fn wait_until_quiet(quiet: Duration, timeout: Duration) -> bool {
+    let read = || -> Option<Vec<(u64, String)>> {
+        let mut windows: Vec<(u64, String)> = window_info()?
+            .into_iter()
+            .filter(|w| w["kCGWindowLayer"].as_i64() == Some(0))
+            .map(|w| {
+                let id = w["kCGWindowNumber"].as_u64().unwrap_or(0);
+                (id, w["kCGWindowBounds"].to_string())
+            })
+            .collect();
+        windows.sort();
+        Some(windows)
+    };
+    let started = Instant::now();
+    let mut last = read();
+    let mut unchanged_since = Instant::now();
+    while started.elapsed() < timeout {
+        sleep(Duration::from_millis(500));
+        let now = read();
+        // No list at all says nothing about whether apps are still opening windows.
+        if now.is_none() || now != last {
+            unchanged_since = Instant::now();
+            last = now;
+        } else if unchanged_since.elapsed() >= quiet {
+            return true;
+        }
+    }
+    false
+}

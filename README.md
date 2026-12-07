@@ -13,6 +13,12 @@ Spatire is a small menu bar app for macOS that saves every desktop (Space) and t
 
 Spatire never quits an app.
 
+## Presets
+
+Layouts are kept as named presets: Save Current Layout To → New Preset… names a new one, and choosing an existing preset there overwrites it. Restore Preset lists them with the time each was saved. Presets are renamed and deleted in Settings → Presets.
+
+Settings → Restore After Restart picks a preset to restore once, the first time Spatire opens after the Mac starts (so Launch at Login must be on). It waits until the windows macOS reopens at login stop changing for 5 seconds (at most 60 seconds), then restores as usual. Relaunching Spatire without restarting the Mac does not restore. When it cannot restore — the preset is gone, or Accessibility is not allowed — it says so.
+
 Spatire does not reorder desktops: macOS offers no way to move one. While "Automatically rearrange Spaces based on most recent use" (System Settings → Desktop & Dock) is on, macOS moves a desktop next to the current one whenever you switch to an app on it, so the order drifts after a save. When that setting is on, saving offers to turn it off; the Dock restarts and desktops and windows stay as they are.
 
 A saved window is recognized by its title, or by its window id while the Mac has not restarted since the save (so a renamed window is still found). When an app has exactly one unrecognized window saved and one open, they are taken to be the same; with more, nothing is guessed and the saved windows are reported as not found. Several windows with the same title are paired by nearest position. A Finder window is only ever paired with a window showing the same folder; when Finder cannot say which folders its windows show, only by title, and closed Finder windows are not reopened.
@@ -52,7 +58,7 @@ Requires Rust (stable) and Xcode 26 or later.
 ./make-app.sh   # builds the Rust core, the app, and installs ~/Applications/Spatire.app
 ```
 
-`crates/spatire-cli` builds a `spatire` command for development: `spatire save`, `spatire saved`, `spatire restore --dry-run`, `spatire restore`, plus inspection commands.
+`crates/spatire-cli` builds a `spatire` command for development: `spatire save <preset>`, `spatire saved [preset]`, `spatire restore <preset> [--dry-run]`, `spatire settle`, plus inspection commands.
 
 Releases are described in [docs/RELEASE.md](docs/RELEASE.md).
 

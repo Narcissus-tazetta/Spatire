@@ -1,13 +1,13 @@
 /* Menu */
 "Allow Accessibility Access…" = "アクセシビリティを許可…";
-"Save Current Layout" = "現在の配置を保存";
+"Save Current Layout To" = "現在の配置を保存";
+"New Preset…" = "新しいプリセット…";
 "Saving…" = "保存中…";
-"Restore Saved Layout" = "保存した配置を復元";
+"Restore Preset" = "プリセットを復元";
+"Waiting to Restore…" = "復元を待っています…";
 "Restoring…" = "復元中…";
-/* %@ is the date and time of the last save. */
-"Last saved: %@" = "最終保存：%@";
 "Not saved yet" = "まだ保存していません";
-"Saved layout cannot be read" = "保存した配置を読み込めません";
+"Presets cannot be read" = "プリセットを読み込めません";
 "Launch at Login" = "ログイン時に起動";
 "Settings…" = "設定…";
 "Quit Spatire" = "終了";
@@ -19,8 +19,8 @@
 "Something went wrong" = "問題が起きました";
 "Spatire needs Accessibility access" = "Spatire にはアクセシビリティの許可が必要です";
 "Turn on Spatire in the list that Open System Settings shows, then try again." = "「システム設定を開く」で表示される一覧で Spatire をオンにしてから、もう一度お試しください。";
-"No layout has been saved yet" = "まだ配置を保存していません";
-"Choose Save Current Layout first." = "先に「現在の配置を保存」を選んでください。";
+"The preset no longer exists" = "プリセットがもうありません";
+"It may have been deleted while Spatire was working." = "処理中に削除された可能性があります。";
 "The saved layout cannot be read" = "保存した配置を読み込めません";
 "The layout could not be saved" = "配置を保存できませんでした";
 "macOS rearranges your desktops" = "macOS がデスクトップの並びを自動で変えています";
@@ -104,3 +104,34 @@
 "Display %@ could not be found in Mission Control." = "Mission Control でディスプレイ %@ が見つかりませんでした。";
 "The Dock setting could not be changed" = "Dock の設定を変更できませんでした";
 "Turn it off in System Settings > Desktop & Dock." = "システム設定の「デスクトップとDock」でオフにしてください。";
+
+/* Presets */
+/* The name given to the layout saved by earlier versions. */
+"Default" = "既定";
+/* %@ is a number; the suggested name of a new preset. */
+"Layout %@" = "配置 %@";
+"Save as a New Preset" = "新しいプリセットとして保存";
+"Name the preset for the current layout." = "現在の配置を保存するプリセットの名前を入力してください。";
+"Save" = "保存";
+"Enter a name for the preset." = "プリセットの名前を入力してください。";
+/* %@ is a preset name. */
+"A preset named “%@” already exists." = "「%@」という名前のプリセットはすでにあります。";
+/* %@ is a preset name. */
+"Delete “%@”?" = "「%@」を削除しますか？";
+"The saved layout is deleted. This cannot be undone." = "保存した配置が削除されます。元に戻せません。";
+"Delete" = "削除";
+/* %@ is a preset name. */
+"Delete %@" = "%@ を削除";
+"Name" = "名前";
+
+/* Restore after restart */
+"Presets" = "プリセット";
+"No presets yet. Choose Save Current Layout To > New Preset… in the menu." = "プリセットはまだありません。メニューの「現在の配置を保存」>「新しいプリセット…」で作れます。";
+"Restore After Restart" = "再起動後に自動で復元";
+"Off" = "オフ";
+"Restores the preset once, the first time Spatire opens after the Mac starts, when the windows macOS reopens have settled." = "Mac の起動後に Spatire が初めて開いたとき、macOS が開き直したウィンドウが落ち着くのを待って 1 回だけ復元します。";
+"Launch at Login is off, so Spatire will not be open to do this." = "「ログイン時に起動」がオフのため、起動後に Spatire が開かず、復元されません。";
+"The layout was not restored after the restart" = "再起動後の自動復元をしませんでした";
+"The presets cannot be read." = "プリセットを読み込めません。";
+"The preset chosen in Settings no longer exists. Choose another one there." = "設定で選んだプリセットがもうありません。設定で選び直してください。";
+"Spatire needs Accessibility access. Turn on Spatire in the list that Open System Settings shows." = "Spatire にはアクセシビリティの許可が必要です。「システム設定を開く」で表示される一覧で Spatire をオンにしてください。";

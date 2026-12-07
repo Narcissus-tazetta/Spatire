@@ -6,8 +6,12 @@ pub enum SpatireError {
     /// A macOS update removed private functions Spatire reads the desktops with.
     #[error("this version of macOS lacks functions Spatire needs: {names}")]
     SystemFunctionsMissing { names: String },
-    #[error("no layout has been saved yet")]
-    NothingSaved,
+    #[error("preset {id} no longer exists")]
+    PresetNotFound { id: u64 },
+    #[error("a preset needs a name")]
+    PresetNameEmpty,
+    #[error("a preset named {name} already exists")]
+    PresetNameTaken { name: String },
     #[error("saved layout {path} cannot be read: {detail}")]
     UnreadableSnapshot { path: String, detail: String },
     #[error("cannot write {path}: {detail}")]
