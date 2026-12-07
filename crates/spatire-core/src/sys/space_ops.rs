@@ -275,37 +275,77 @@ pub fn put_pointer(point: CGPoint) -> Result<(), String> {
     }
 }
 
-/// Moves `window` by holding its title bar with a synthesized drag while switching Space with
-/// the desktop shortcut, which carries the window along. Moves the pointer and the screen.
-pub fn move_with_drag(title_bar: CGPoint, desktop_number: usize) -> Result<(), String> {
+/// Why a title-bar drag did not carry the window.
+#[derive(Debug)]
+pub enum DragError {
+    /// The window never started moving with the pointer, so the desktop was not switched.
+    NotGrabbed,
+    Failed(String),
+}
+
+impl From<String> for DragError {
+    fn from(detail: String) -> Self {
+        Self::Failed(detail)
+    }
+}
+
+/// Moves `window_id` by holding its title bar at `title_bar` with a synthesized drag while
+/// switching Space with the desktop shortcut, which carries the window along. The shortcut is
+/// pressed only once the window server shows the window following the pointer; a window that
+/// does not follow is let go where it is. Moves the pointer and, on success, the screen.
+pub fn move_with_drag(
+    window_id: u32,
+    title_bar: CGPoint,
+    desktop_number: usize,
+) -> Result<(), DragError> {
+    // Measured on macOS 27.2 in 3-point steps 16 ms apart: TextEdit follows from the 2nd step,
+    // Discord and Antigravity (Electron) from the 5th. Switching before the window follows
+    // leaves it behind.
+    const STEP: f64 = 3.0;
+    const MAX_STEPS: usize = 30;
+    // Steps taken after the window first moves, so the drag is under way when the Space slides.
+    const EXTRA_STEPS: usize = 3;
     // Every event is made before the button goes down, so nothing can fail between the press
     // and the release and leave the button held.
-    let make = |kind: CGEventType, dx: f64| {
+    let make = |kind: CGEventType, step: usize| {
         let at = CGPoint {
-            x: title_bar.x + dx,
+            x: title_bar.x + step as f64 * STEP,
             y: title_bar.y,
         };
         CGEvent::new_mouse_event(None, kind, at, CGMouseButton::Left)
-            .ok_or("could not create a mouse event")
+            .ok_or_else(|| "could not create a mouse event".to_owned())
     };
     let post = |event: &CGEvent| CGEvent::post(CGEventTapLocation::HIDEventTap, Some(event));
-    // Measured on macOS 27.2: a window drag starts only after about 20 points of travel in
-    // frame-paced steps; 8 points in 1-point steps leaves the window in place.
-    const STEPS: u32 = 10;
-    const STEP: f64 = 3.0;
-    let held = f64::from(STEPS) * STEP;
-    let hover = make(CGEventType::MouseMoved, 0.0)?;
-    let down = make(CGEventType::LeftMouseDown, 0.0)?;
-    let drags = (1..=STEPS)
-        .map(|step| make(CGEventType::LeftMouseDragged, f64::from(step) * STEP))
+    let last = MAX_STEPS + EXTRA_STEPS;
+    let hover = make(CGEventType::MouseMoved, 0)?;
+    let down = make(CGEventType::LeftMouseDown, 0)?;
+    let drags = (0..=last)
+        .map(|step| make(CGEventType::LeftMouseDragged, step))
         .collect::<Result<Vec<_>, _>>()?;
-    let hold = make(CGEventType::LeftMouseDragged, held)?;
-    let up = make(CGEventType::LeftMouseUp, held)?;
+    let ups = (0..=last)
+        .map(|step| make(CGEventType::LeftMouseUp, step))
+        .collect::<Result<Vec<_>, _>>()?;
+    let start = super::windows::origin(window_id)
+        .ok_or_else(|| "the window server reports no frame for the window".to_owned())?;
 
     post(&hover);
     sleep(Duration::from_millis(50));
     post(&down);
-    for drag in &drags {
+    let mut followed = None;
+    for (step, drag) in drags.iter().enumerate().take(MAX_STEPS + 1).skip(1) {
+        sleep(Duration::from_millis(16));
+        post(drag);
+        if super::windows::origin(window_id).is_some_and(|at| at != start) {
+            followed = Some(step);
+            break;
+        }
+    }
+    let Some(step) = followed else {
+        post(&ups[MAX_STEPS]);
+        return Err(DragError::NotGrabbed);
+    };
+    let held = step + EXTRA_STEPS;
+    for drag in &drags[step + 1..=held] {
         sleep(Duration::from_millis(16));
         post(drag);
     }
@@ -313,8 +353,8 @@ pub fn move_with_drag(title_bar: CGPoint, desktop_number: usize) -> Result<(), S
     // Keep holding while the Space slides over so the window travels with the pointer.
     for _ in 0..12 {
         sleep(Duration::from_millis(60));
-        post(&hold);
+        post(&drags[held]);
     }
-    post(&up);
-    result
+    post(&ups[held]);
+    result.map_err(DragError::Failed)
 }

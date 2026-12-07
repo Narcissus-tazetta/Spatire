@@ -62,6 +62,18 @@ pub fn set_hidden(pid: i32, hidden: bool, timeout: Duration) -> bool {
     false
 }
 
+/// Whether the app is built on Electron, judged by the framework in its bundle.
+pub fn is_electron(pid: i32) -> bool {
+    NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
+        .and_then(|app| app.bundleURL())
+        .and_then(|url| url.path())
+        .is_some_and(|path| {
+            std::path::Path::new(&path.to_string())
+                .join("Contents/Frameworks/Electron Framework.framework")
+                .is_dir()
+        })
+}
+
 /// Launches each app without bringing it to the front and returns its pid. All launches are
 /// started before any is waited for, so slow apps start in parallel.
 pub fn launch_all(bundle_ids: &[String]) -> Vec<Result<i32, LaunchFailure>> {

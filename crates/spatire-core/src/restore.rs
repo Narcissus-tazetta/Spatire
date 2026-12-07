@@ -297,12 +297,61 @@ fn mission_control_display(target: u64) -> Result<Option<u32>, Reason> {
         .ok_or_else(|| Reason::from("Mission Control has no id for the target's display"))
 }
 
-/// Carries a window to desktop `target` by dragging its thumbnail in Mission Control onto the
-/// desktop. Falls back to dragging its title bar while switching desktops when Mission Control
-/// cannot be used for it; the thumbnail drag needs no accessibility and keeps the frame, and
-/// the title-bar drag misses on apps whose title bar is not where accessibility says.
+/// Carries a window to desktop `target`. Dragging its title bar while switching desktops comes
+/// first where it can work: measured on macOS 27.2 it took 1.5–2.2 s a window against 3.1–4.4 s
+/// for dragging its thumbnail in Mission Control, at any distance. Mission Control comes first for
+/// a minimized window (no title bar on screen), a hidden app's window (bringing it to the front
+/// would show the app), a move to another display (not measured; restore-spaces reports title-bar
+/// drags there leave the window on its old desktop) and desktops past the shortcuts. Either one
+/// falls back to the other.
 fn move_window(window: &LiveWindow, target: u64) -> Result<(), Reason> {
     let source = *window.spaces.first().ok_or(Reason::OnNoDesktop)?;
+    if !title_bar_first(window, source, target) {
+        return mission_control_then_title_bar(window, source, target);
+    }
+    mission_control::ensure_closed().map_err(Reason::from)?;
+    let dragged = match move_by_title_bar(window, target) {
+        Ok(()) => return Ok(()),
+        Err(reason) => reason,
+    };
+    // The drag may have let go of the window on another desktop.
+    let now = LiveWindow {
+        spaces: skylight::spaces_for_window(window.window_id),
+        ..window.clone()
+    };
+    if now.spaces == [target] {
+        return Ok(());
+    }
+    let source = *now.spaces.first().ok_or(Reason::OnNoDesktop)?;
+    match carry_in_mission_control(&now, source, target) {
+        Ok(()) => Ok(()),
+        Err(mission_control::CarryError::Failed(reason)) => Err(reason),
+        Err(mission_control::CarryError::Unavailable(unavailable)) => Err(Reason::Other {
+            detail: format!("{dragged}; Mission Control could not be used either: {unavailable}"),
+        }),
+    }
+}
+
+fn title_bar_first(window: &LiveWindow, source: u64, target: u64) -> bool {
+    let display = |space| skylight::locate(space).map(|(d, _)| d.display);
+    let has_shortcut =
+        |space| skylight::desktop_number(space).is_some_and(|n| n <= MAX_SHORTCUT_DESKTOP);
+    !window.minimized
+        && !apps::is_hidden(window.pid)
+        && display(source).is_some()
+        && display(source) == display(target)
+        && has_shortcut(source)
+        && has_shortcut(target)
+}
+
+/// Carries a window by dragging its thumbnail in Mission Control onto the desktop, and by its
+/// title bar when Mission Control cannot be used for it; the thumbnail drag needs no
+/// accessibility and keeps the frame.
+fn mission_control_then_title_bar(
+    window: &LiveWindow,
+    source: u64,
+    target: u64,
+) -> Result<(), Reason> {
     let unavailable = match carry_in_mission_control(window, source, target) {
         Ok(()) => return Ok(()),
         Err(mission_control::CarryError::Failed(reason)) => return Err(reason),
@@ -407,8 +456,12 @@ fn carry(
     }
     sleep(Duration::from_millis(250));
     let frame = ax::frame(element).ok_or(Reason::NoFrame)?;
-    let handle = ax::drag_handle(window.window_id, frame).ok_or(Reason::NoGrabSpot)?;
-    space_ops::move_with_drag(handle, target_number)?;
+    let handle = ax::drag_handle(window.window_id, frame, apps::is_electron(window.pid))
+        .ok_or(Reason::NoGrabSpot)?;
+    space_ops::move_with_drag(window.window_id, handle, target_number).map_err(|e| match e {
+        space_ops::DragError::NotGrabbed => Reason::DidNotFollowDrag,
+        space_ops::DragError::Failed(detail) => Reason::from(detail),
+    })?;
     if space_ops::wait_until_on_space(window.window_id, target, Duration::from_millis(1500)) {
         Ok(())
     } else {

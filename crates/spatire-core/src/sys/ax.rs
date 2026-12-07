@@ -269,7 +269,11 @@ pub fn element_at(x: f64, y: f64) -> Option<CFRetained<AXUIElement>> {
 /// hit-tested element is the window itself or its empty toolbar, not a button or the title text
 /// (which opens a rename popover in document apps). Scans left to right so a window covered on
 /// its right side by another one still yields a point.
-pub fn drag_handle(window_id: u32, frame: CGRect) -> Option<CGPoint> {
+///
+/// `web_title_bar` also accepts the web area and groups an Electron app draws its title bar with
+/// (measured on macOS 27.2: Discord and Antigravity drag from there). Other apps keep the strict
+/// roles: in Chrome the same roles cover the tab strip, where a press drags a tab instead.
+pub fn drag_handle(window_id: u32, frame: CGRect, web_title_bar: bool) -> Option<CGPoint> {
     let y = frame.origin.y + 10.0;
     let mut x = frame.origin.x + 76.0;
     while x < frame.origin.x + frame.size.width - 10.0 {
@@ -282,7 +286,11 @@ pub fn drag_handle(window_id: u32, frame: CGRect) -> Option<CGPoint> {
                     .ok()
                     .and_then(|w| w.downcast::<AXUIElement>().ok())
             };
-            let draggable = matches!(role.as_deref(), Some("AXWindow" | "AXToolbar"));
+            let draggable = match role.as_deref() {
+                Some("AXWindow" | "AXToolbar") => true,
+                Some("AXWebArea" | "AXGroup") => web_title_bar,
+                _ => false,
+            };
             if draggable && owner.and_then(|w| window_id_of(&w)) == Some(window_id) {
                 return Some(CGPoint { x, y });
             }

@@ -43,8 +43,14 @@ switches to the window's Space. Then:
 - Raise it (`AXFrontmost` on the app, `AXRaise` on the window) so nothing covers the title bar.
 - Pick a press point with `AXUIElementCopyElementAtPosition`: the hit element must be the window
   or its toolbar. Buttons don't drag, and the title text in document apps opens a rename popover.
-- Travel about 30 points in 3-point steps 16 ms apart before pressing the hot key. 8 points in
-  1-point steps does not start a window drag.
+  An Electron app (its bundle has `Contents/Frameworks/Electron Framework.framework`) draws its
+  title bar as web content, so for one `AXWebArea` and `AXGroup` also count: Discord and
+  Antigravity drag from there. Other apps keep the strict roles, because in Chrome the same roles
+  cover the tab strip, where a press drags a tab.
+- Drag in 3-point steps 16 ms apart and press the hot key only once `CGWindowListCopyWindowInfo`
+  shows the window moving, then 3 more steps. TextEdit follows from the 2nd step, Discord and
+  Antigravity from the 5th (about 110 ms, 12 points behind the pointer's 15). A window that has
+  not moved after 30 steps is let go where it is and the desktop is not switched.
 - Keep sending drag events for about 0.7 s while the Space slides, then release. The window lands
   about 30 points right of where it was, so set its frame through AX afterwards.
 
@@ -88,11 +94,17 @@ lands on the first desktop, not on the one it came from, and that desktop comes 
 The thumbnail drag needs no accessibility element for the window. It needs the Accessibility
 permission for the synthesized events and the Spaces bar, and it moves the pointer.
 
-**Why the title-bar drag is only the fallback.** Measured on the windows of a real session, the
-title-bar drag failed for Discord, Teams, Chrome, VS Code, Claude and Antigravity. Whether a spot
-starts a window drag cannot be told from accessibility: `AXWebArea` and `AXGroup` spots can drag
-while the gaps of VS Code's `AXToolbar` do not, and Electron windows lag 26–30 points behind the
-pointer.
+**Which method goes first.** Measured with three TextEdit windows and a Finder window carried from
+one desktop to three others and back: the title-bar drag took 1.5–2.2 s a window, whatever the
+distance, and the Mission Control drag 3.1–4.4 s (more when the windows come from different
+desktops, since each needs its desktop shown and Mission Control opened again). Both moved every
+window. The title-bar drag therefore goes first, and Mission Control is the fallback. Mission
+Control goes first for minimized windows, windows of hidden apps, moves to another display and
+desktops past 16. Shortening the Mission Control drag (half the steps, the holds cut to 200–250
+ms) made 12 of 16 drops turn the window full screen.
+
+The title-bar drag still fails where no press point is found (Teams, Chrome) and where the point
+found does not drag (the gaps of VS Code's `AXToolbar`); those windows go to Mission Control.
 
 **Windows the scan misses.** A window on a desktop that is not on screen is out of `AXWindows`,
 and the remote-token scan reaches it only if the app has numbered it (below). A window no
@@ -173,6 +185,9 @@ accessibility reports are kept regardless, as before. Without the functions ever
   27.0.1.
 - "Mission Control is invisible to AX on 26+." SpaceNamer reported this. On 27.2.1 the Dock's tree
   indeed lacks it, but WindowManager exposes the full tree.
+- "Electron windows start dragging 26–30 points late, so the hot key comes too early." Waiting
+  for the window to move showed Discord and Antigravity following 3 points behind the pointer.
+  The failures came from the press point: the strict roles found no point in their title bars.
 - "Synthesized drags cannot move windows." The first attempts failed for three separate reasons,
   each confirmed by fixing it alone:
   - A stuck Control modifier, left behind by posting only the key with modifier flags.

@@ -4,7 +4,7 @@ use std::time::Duration;
 use spatire_core::api;
 use spatire_core::store::Store;
 use spatire_core::sys::space_ops::{self, MoveMethod};
-use spatire_core::sys::{ax, mission_control, private::private, skylight, windows};
+use spatire_core::sys::{apps, ax, mission_control, private::private, skylight, windows};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -507,11 +507,11 @@ fn main() {
                     println!("raise: {:?}", ax::raise(pid, &ax_window.element));
                     std::thread::sleep(Duration::from_millis(300));
                     let frame = ax_window.frame.expect("window has a frame");
-                    let point =
-                        ax::drag_handle(window, frame).expect("no empty spot in the title bar");
+                    let point = ax::drag_handle(window, frame, apps::is_electron(pid))
+                        .expect("no empty spot in the title bar");
                     println!("drag handle: {point:?}");
                     let (_, number) = skylight::locate(space).expect("no such space");
-                    space_ops::move_with_drag(point, number)
+                    space_ops::move_with_drag(window, point, number).map_err(|e| format!("{e:?}"))
                 }
                 other => panic!("unknown method {other}"),
             };

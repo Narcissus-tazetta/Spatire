@@ -16,6 +16,18 @@ pub fn window_info() -> Option<Vec<Value>> {
     Some(array.iter().map(|d| cf::to_json(&d)).collect())
 }
 
+/// Where the window server draws one window: its kCGWindowBounds origin (top-left points).
+pub fn origin(window_id: u32) -> Option<(f64, f64)> {
+    let array = CGWindowListCopyWindowInfo(CGWindowListOption::OptionIncludingWindow, window_id)?;
+    let array: &objc2_core_foundation::CFArray<CFType> = unsafe { array.cast_unchecked() };
+    let first = array.iter().next()?;
+    let info = cf::to_json(&first);
+    Some((
+        info["kCGWindowBounds"]["X"].as_f64()?,
+        info["kCGWindowBounds"]["Y"].as_f64()?,
+    ))
+}
+
 /// `window_info`, with no windows when the window server gave no list.
 pub fn all_window_info() -> Vec<Value> {
     window_info().unwrap_or_default()
