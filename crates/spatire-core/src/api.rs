@@ -36,6 +36,7 @@ pub struct SaveSummary {
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct RestoreReport {
     pub created_desktops: u32,
+    pub reordered_desktops: u32,
     pub moved_windows: u32,
     pub placed_windows: u32,
     pub reopened_windows: u32,
@@ -204,6 +205,7 @@ pub fn restore_preset(
     let outcome = restore::restore(&snapshot, dry_run, reopen_finder_windows, launch_apps)?;
     Ok(RestoreReport {
         created_desktops: outcome.created_desktops,
+        reordered_desktops: outcome.reordered_desktops,
         moved_windows: outcome.moved_windows,
         placed_windows: outcome.placed_windows,
         reopened_windows: outcome.reopened_windows,

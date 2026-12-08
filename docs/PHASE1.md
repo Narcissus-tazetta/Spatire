@@ -26,7 +26,7 @@ Every probe is a subcommand of the `spatire` CLI (`crates/spatire-cli`). The imp
 | | Minimize, switch desktops, unminimize | Does not work: the window comes back on its own desktop. |
 | Create a desktop | `SLSBridgedSpaceCreateOperation` (`initWithOptions:0 values:@{}`, `performWithWMBridgeDelegate`) | **Works.** The desktop goes to the end of the row; the screen does not switch and Mission Control does not open. |
 | | Mission Control's "add desktop" button, pressed through AX | **Works.** |
-| Reorder desktops | `SLSBridgedMoveManagedSpaceToDisplayIndexOperation` (`initWithSpaceID:displayIdentifier:index:`, `performWithWMBridgeDelegate`, kept alive) | Works: an empty desktop moved to index 5 and back. Not used. |
+| Reorder desktops | `SLSBridgedMoveManagedSpaceToDisplayIndexOperation` (`initWithSpaceID:displayIdentifier:index:`, `performWithWMBridgeDelegate`, kept alive) | Works: a desktop moves with its windows in 5–120 ms without the screen switching. Used to restore the order. |
 | Remove a desktop | Mission Control's `AXRemoveDesktop` action | Present; not exercised. |
 | Finder window folder and bounds | Accessibility | Not available (`AXDocument` has no value; the title-bar proxy has no URL). |
 | | Apple Events (`NSAppleScript`) | Works, including Finder windows on other Spaces. Finder's `id` of a window equals its CGWindowID. |
@@ -61,6 +61,21 @@ synchronous: `performWithWMBridgeDelegate` returns a result whose `spaceID` is t
 already at the end of the display's row. Only one display was available; on several, the
 display it lands on is not measured, and the restore moves it with
 `SLSBridgedMoveManagedSpaceToDisplayIndexOperation` when it lands elsewhere.
+
+**Moving a desktop with the bridged operation.** Measured on 27.2.1 with SIP enabled, 2026-12-08,
+on one display:
+
+- Allocate `SLSBridgedMoveManagedSpaceToDisplayIndexOperation`, `initWithSpaceID:` the desktop
+  (`UInt64`) `displayIdentifier:` the display's UUID (`NSString`) `index:` (`UInt32`), and call
+  `performWithWMBridgeDelegate`. It returns nothing and is asynchronous: the operation is kept
+  until `SLSCopyManagedDisplaySpaces` lists the desktop at `index`.
+- `index` is the position the desktop ends up at, counted from 0 among all of the display's
+  Spaces, fullscreen ones included. Moving a desktop past a fullscreen Space shifts that Space
+  by one, so a restore that keeps fullscreen Spaces in place steps desktops over them instead of
+  moving the fullscreen Space.
+- The desktop's windows go with it. The desktop on screen does not change, even when it is the
+  one moved or a fullscreen Space shifts. Several moves in a row each land in 5–120 ms.
+- The order persists across a Dock restart and is written to `com.apple.spaces`.
 
 **Moving a window by its title bar.** The window must be on the Space that is on screen, so the restore first
 switches to the window's Space. Then:

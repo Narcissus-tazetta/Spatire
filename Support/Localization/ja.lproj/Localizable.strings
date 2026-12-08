@@ -90,6 +90,7 @@
 "%@ was hidden before the restore and could not be hidden again." = "%@ は復元前に隠れていましたが、隠し直せませんでした。";
 "%@ could not be moved without switching desktops, so the screen switched to carry it." = "%@ をデスクトップを切り替えずに移動できなかったため、画面を切り替えて運びました。";
 "Desktops could not be added without opening Mission Control, so Mission Control added them." = "Mission Control を開かずにデスクトップを追加できなかったため、Mission Control で追加しました。";
+"The desktops of display %@ could not be put in their saved order, so they were left in their current order." = "ディスプレイ %@ のデスクトップを保存時の順に並べ替えられなかったため、今の順のままにしました。";
 "%@ answered too slowly; some of its windows may have been saved without a title." = "%@ の応答が遅く、一部のウィンドウをタイトルなしで保存した可能性があります。";
 "The folders of Finder windows were not saved." = "Finder ウィンドウのフォルダを保存できませんでした。";
 

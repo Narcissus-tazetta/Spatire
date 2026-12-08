@@ -299,7 +299,6 @@ pub fn create_desktop_bridged(display: &str, timeout: Duration) -> Result<SpaceI
     if space == 0 {
         return Err("the bridged desktop creation returned no desktop".into());
     }
-    let on = |want: &str| skylight::locate(space).is_some_and(|(d, _)| d.display == want);
     let started = Instant::now();
     while skylight::locate(space).is_none() {
         if started.elapsed() >= timeout {
@@ -307,7 +306,7 @@ pub fn create_desktop_bridged(display: &str, timeout: Duration) -> Result<SpaceI
         }
         sleep(Duration::from_millis(20));
     }
-    if on(display) {
+    if skylight::locate(space).is_some_and(|(d, _)| d.display == display) {
         return Ok(space);
     }
     let index = skylight::displays()
@@ -315,6 +314,24 @@ pub fn create_desktop_bridged(display: &str, timeout: Duration) -> Result<SpaceI
         .find(|d| d.display == display)
         .map(|d| d.spaces.len())
         .ok_or("the target display is not connected")?;
+    move_desktop_bridged(space, display, index, timeout).map_err(|e| {
+        format!(
+            "desktop {space} was created on another display and did not move to the target: {e}"
+        )
+    })?;
+    Ok(space)
+}
+
+/// Moves `space` to the 0-based `index` of `display`'s Spaces (fullscreen ones included) and
+/// waits until it is there. Its windows go with it and the screen does not switch, even when
+/// `space` is the one showing (measured on one display, macOS 27.2). The order persists across
+/// a Dock restart.
+pub fn move_desktop_bridged(
+    space: SpaceId,
+    display: &str,
+    index: usize,
+    timeout: Duration,
+) -> Result<(), String> {
     let class = AnyClass::get(BRIDGED_MOVE_SPACE)
         .ok_or("SLSBridgedMoveManagedSpaceToDisplayIndexOperation is missing")?;
     let identifier = NSString::from_str(display);
@@ -325,17 +342,22 @@ pub fn create_desktop_bridged(display: &str, timeout: Duration) -> Result<SpaceI
     let op = op.ok_or("initWithSpaceID:displayIdentifier:index: returned nil")?;
     // Asynchronous, like the window move: kept until the desktop arrives.
     let _: () = unsafe { msg_send![&*op, performWithWMBridgeDelegate] };
+    let arrived = || {
+        skylight::displays()
+            .iter()
+            .find(|d| d.display == display)
+            .and_then(|d| d.spaces.get(index))
+            .is_some_and(|s| s.id == space)
+    };
     let started = Instant::now();
-    while !on(display) {
+    while !arrived() {
         if started.elapsed() >= timeout {
             std::mem::forget(op);
-            return Err(format!(
-                "desktop {space} was created on another display and did not move to the target"
-            ));
+            return Err(format!("desktop {space} did not reach position {index}"));
         }
-        sleep(Duration::from_millis(20));
+        sleep(Duration::from_millis(10));
     }
-    Ok(space)
+    Ok(())
 }
 
 /// Where the pointer is, in global top-left points; None when no event could be made to ask.

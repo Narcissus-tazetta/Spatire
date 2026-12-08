@@ -1,6 +1,7 @@
-//! Puts a saved layout back: adds missing desktops, launches apps that are not running, reopens
-//! closed Finder windows, carries windows to their saved desktop, then sets their frames. Never
-//! removes a desktop, quits an app or asks an app for a new window.
+//! Puts a saved layout back: adds missing desktops, puts desktops in their saved order, launches
+//! apps that are not running, reopens closed Finder windows, carries windows to their saved
+//! desktop, then sets their frames. Never removes a desktop, quits an app or asks an app for a new
+//! window.
 
 use std::collections::BTreeSet;
 use std::thread::sleep;
@@ -19,7 +20,7 @@ use crate::sys::{apps, ax, boot, finder, mission_control, space_ops, windows};
 
 const FINDER: &str = "com.apple.finder";
 const BRIDGED_MISSING: &str =
-    "the system functions for moving windows and adding desktops without switching are missing";
+    "the system functions for moving windows and desktops without switching are missing";
 
 /// Desktop shortcuts exist for desktops 1 to 16 only.
 const MAX_SHORTCUT_DESKTOP: usize = 16;
@@ -46,6 +47,7 @@ enum Moved {
 #[derive(Debug, Default, Clone)]
 pub struct RestoreOutcome {
     pub created_desktops: u32,
+    pub reordered_desktops: u32,
     pub moved_windows: u32,
     pub placed_windows: u32,
     pub reopened_windows: u32,
@@ -187,6 +189,67 @@ fn add_missing_desktops(
         added.map_err(|detail| SpatireError::AddDesktopsFailed { detail })?;
     }
     Ok(())
+}
+
+/// Puts each display's desktops in their saved order: saved desktops first, desktops added since
+/// the save behind them, fullscreen Spaces where they are. Only bridged moves are used; nothing
+/// else reorders desktops without the pointer.
+fn reorder_desktops(snapshot: &Snapshot, dry_run: bool, outcome: &mut RestoreOutcome) {
+    let live = skylight::displays();
+    let picked = pick_displays(snapshot, &live);
+    let mut moved = BTreeSet::new();
+    for (index, (saved, display)) in snapshot.displays.iter().zip(picked).enumerate() {
+        let Some(display) = display else {
+            continue;
+        };
+        let spaces = live_spaces(display);
+        let mapping = matching::map_spaces(&saved.spaces, &spaces);
+        let saved_order: Vec<u64> = saved
+            .spaces
+            .iter()
+            .zip(&mapping.targets)
+            .filter(|(s, _)| s.kind == SpaceKind::Desktop)
+            .filter_map(|(_, t)| *t)
+            .collect();
+        let moves = matching::desktop_moves(&spaces, &saved_order);
+        if moves.is_empty() {
+            continue;
+        }
+        let number = index as u32 + 1;
+        if dry_run {
+            outcome
+                .planned
+                .push(format!("reorder the desktops of display {number}"));
+            continue;
+        }
+        if !space_ops::bridged_available() {
+            outcome.problems.push(Problem::DesktopsNotReordered {
+                display: number,
+                detail: BRIDGED_MISSING.to_owned(),
+            });
+            continue;
+        }
+        for step in moves {
+            match space_ops::move_desktop_bridged(
+                step.space,
+                &display.display,
+                step.index,
+                BRIDGED_WAIT,
+            ) {
+                Ok(()) => {
+                    moved.insert(step.space);
+                }
+                Err(detail) => {
+                    outcome.problems.push(Problem::DesktopsNotReordered {
+                        display: number,
+                        detail,
+                    });
+                    break;
+                }
+            }
+        }
+    }
+    outcome.reordered_desktops += moved.len() as u32;
 }
 
 fn wait_until_visible(space: u64, timeout: Duration) -> bool {
@@ -819,6 +882,7 @@ pub fn restore(
     let pointer_before = space_ops::pointer_location();
     let same_boot = snapshot.boot_time.is_some() && snapshot.boot_time == boot::boot_time();
     add_missing_desktops(snapshot, dry_run, &mut outcome)?;
+    reorder_desktops(snapshot, dry_run, &mut outcome);
 
     let live_displays = skylight::displays();
     let wanted = targets(snapshot, &live_displays, &mut outcome);

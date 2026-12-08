@@ -236,6 +236,11 @@ pub enum Problem {
     DesktopsAddedInMissionControl {
         detail: String,
     },
+    /// The desktops stay in the order they were in; windows are still carried to their own.
+    DesktopsNotReordered {
+        display: u32,
+        detail: String,
+    },
 }
 
 impl fmt::Display for Problem {
@@ -285,6 +290,10 @@ impl fmt::Display for Problem {
             Self::DesktopsAddedInMissionControl { detail } => write!(
                 f,
                 "desktops could not be added without opening Mission Control ({detail}); Mission Control added them instead"
+            ),
+            Self::DesktopsNotReordered { display, detail } => write!(
+                f,
+                "the desktops of display {display} could not be put in their saved order ({detail}); they keep their current order"
             ),
         }
     }
