@@ -3,6 +3,37 @@
     <channel>
         <title>Spatire</title>
         <item>
+            <title>0.2.0</title>
+            <pubDate>Tue, 08 Dec 2026 04:20:58 +0000</pubDate>
+            <link>https://github.com/Narcissus-tazetta/Spatire</link>
+            <sparkle:version>200</sparkle:version>
+            <sparkle:shortVersionString>0.2.0</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="markdown"><![CDATA[Keep several layouts as named presets, and have one put back after your Mac restarts.
+
+**Presets**
+- Save the current layout as a new preset with its own name, or over an existing one, from the menu. Restore any preset from the menu, which shows when each was saved.
+- Rename and delete presets in Settings. The layout you saved with an earlier version becomes a preset called "Default".
+
+**Restore after restart**
+- Choose a preset in Settings to be restored the first time Spatire opens after your Mac starts. Spatire waits until the windows macOS reopens at login stop moving. Turn on Launch at Login for this to happen on its own.
+- If the preset cannot be restored, for example because it was deleted or Accessibility access is off, Spatire tells you why.
+
+**Restore**
+- Restoring is faster: most windows are carried to their desktop by their title bar, in about half the time. Mission Control is still used when that does not work. Leave the mouse and keyboard alone until it finishes.
+- Windows that are now in full screen are left as they are, and listed.
+- The pointer is put back where it was when restoring ends.
+- Finder windows are matched more carefully, so a window is no longer moved to stand in for a different folder.
+
+**Also**
+- An update no longer restarts Spatire in the middle of saving or restoring; it waits until that has finished.
+
+Requires macOS 26 or later and Accessibility access. Apple Silicon only, tested on macOS 27.2 with one display. Spatire is not notarized: on first launch, choose **Open Anyway** in System Settings → Privacy & Security.
+]]></description>
+            <enclosure url="https://github.com/Narcissus-tazetta/Spatire/releases/download/v0.2.0/Spatire-macos-v0.2.0.zip" length="3624054" type="application/octet-stream" sparkle:edSignature="g+FlUD7A06HJ1MBnRuoG1TXt1DZjyO96wljhf8toV/LFQJNOAscO2/XzOmhFlTdu02xkwYQkuRCjH+xpiUKaAw=="/>
+        </item>
+        <item>
             <title>0.1.1</title>
             <pubDate>Sun, 06 Dec 2026 12:48:32 +0000</pubDate>
             <link>https://github.com/Narcissus-tazetta/Spatire</link>
