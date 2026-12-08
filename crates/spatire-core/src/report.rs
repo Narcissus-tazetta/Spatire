@@ -225,6 +225,17 @@ pub enum Problem {
     StillShown {
         app: String,
     },
+    /// The window was carried the fallback way, which switches desktops on screen; `detail` says
+    /// why the move without switching did not work.
+    MovedBySwitching {
+        window: WindowLabel,
+        detail: String,
+    },
+    /// Desktops were added through Mission Control, which opens on screen; `detail` says why
+    /// adding them without it did not work.
+    DesktopsAddedInMissionControl {
+        detail: String,
+    },
 }
 
 impl fmt::Display for Problem {
@@ -267,6 +278,14 @@ impl fmt::Display for Problem {
             Self::StillShown { app } => {
                 write!(f, "{app} was hidden before and could not be hidden again")
             }
+            Self::MovedBySwitching { window, detail } => write!(
+                f,
+                "{window} could not be moved without switching desktops ({detail}); it was carried by switching instead"
+            ),
+            Self::DesktopsAddedInMissionControl { detail } => write!(
+                f,
+                "desktops could not be added without opening Mission Control ({detail}); Mission Control added them instead"
+            ),
         }
     }
 }

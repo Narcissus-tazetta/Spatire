@@ -19,7 +19,7 @@ Layouts are kept as named presets: Save Current Layout To → New Preset… name
 
 Settings → Restore After Restart picks a preset to restore once, the first time Spatire opens after the Mac starts (so Launch at Login must be on). It waits until the windows macOS reopens at login stop changing for 5 seconds (at most 60 seconds), then restores as usual. Relaunching Spatire without restarting the Mac does not restore. When it cannot restore — the preset is gone, or Accessibility is not allowed — it says so.
 
-Spatire does not reorder desktops: macOS offers no way to move one. While "Automatically rearrange Spaces based on most recent use" (System Settings → Desktop & Dock) is on, macOS moves a desktop next to the current one whenever you switch to an app on it, so the order drifts after a save. When that setting is on, saving offers to turn it off; the Dock restarts and desktops and windows stay as they are.
+Spatire does not reorder desktops. While "Automatically rearrange Spaces based on most recent use" (System Settings → Desktop & Dock) is on, macOS moves a desktop next to the current one whenever you switch to an app on it, so the order drifts after a save. When that setting is on, saving offers to turn it off; the Dock restarts and desktops and windows stay as they are.
 
 A saved window is recognized by its title, or by its window id while the Mac has not restarted since the save (so a renamed window is still found). When an app has exactly one unrecognized window saved and one open, they are taken to be the same; with more, nothing is guessed and the saved windows are reported as not found. Several windows with the same title are paired by nearest position. A Finder window is only ever paired with a window showing the same folder; when Finder cannot say which folders its windows show, only by title, and closed Finder windows are not reopened.
 
@@ -28,11 +28,11 @@ A saved window is recognized by its title, or by its window id while the Mac has
 Spatire uses only what works with System Integrity Protection enabled:
 
 - Desktops and windows are read from the window server and the Accessibility API.
-- Desktops are added through Mission Control's own "add desktop" button.
-- A window is carried to another desktop the way a person would: Spatire shows the window's desktop, holds the window's title bar and presses the "Switch to Desktop N" shortcut. When the title bar cannot be held, or the window is minimized, belongs to a hidden app or goes to another display, Spatire opens Mission Control and drags the window's thumbnail onto the target desktop at the top of the screen instead. A hidden app is shown, without coming to the front, while its windows are carried and is hidden again afterwards. The screen switches desktops and Mission Control may open and close while this happens; leave the mouse alone until it finishes.
-- Window frames are set through the Accessibility API.
+- Windows are moved to their desktop and missing desktops are added through the window server's own window-management operations. The screen stays on the desktop you are looking at, Mission Control does not open and the pointer is not used. Minimized windows stay minimized and hidden apps stay hidden.
+- Window frames are set through the Accessibility API. A window the Accessibility API cannot reach on another desktop is brought to the desktop on screen for a moment, placed, and sent back.
+- When those operations are missing or a window does not arrive, Spatire falls back to carrying the window the way a person would, and the restore report says so: it shows the window's desktop, holds the title bar and presses the "Switch to Desktop N" shortcut, or opens Mission Control and drags the window's thumbnail onto the target desktop. Desktops are then added with Mission Control's "add desktop" button. The screen switches desktops while this happens; leave the mouse alone until it finishes.
 
-The shortcuts reach desktops 1 to 16; windows on later desktops (possible only with several displays, as one display holds at most 16) are reported instead of moved. Full-screen apps are left as they are.
+The fallback's shortcuts reach desktops 1 to 16; windows it would carry to later desktops (possible only with several displays, as one display holds at most 16) are reported instead of moved. Full-screen apps are left as they are.
 
 ## Requirements
 

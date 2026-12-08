@@ -118,6 +118,20 @@ extension Problem {
             String(localized: "Could not go back to the desktop you started on: \(reason.text)")
         case .stillShown(let app):
             String(localized: "\(app) was hidden before the restore and could not be hidden again.")
+        case .movedBySwitching(let window, let detail):
+            withDetail(
+                String(
+                    localized:
+                        "\(window.text) could not be moved without switching desktops, so the screen switched to carry it."
+                ),
+                detail)
+        case .desktopsAddedInMissionControl(let detail):
+            withDetail(
+                String(
+                    localized:
+                        "Desktops could not be added without opening Mission Control, so Mission Control added them."
+                ),
+                detail)
         }
     }
 }

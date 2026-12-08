@@ -14,6 +14,12 @@ fn main() {
             for (name, ok) in private().availability() {
                 println!("{:<36} {}", name, if ok { "found" } else { "MISSING" });
             }
+            let bridged = space_ops::bridged_available();
+            println!(
+                "{:<36} {}",
+                "bridged operations",
+                if bridged { "found" } else { "MISSING" }
+            );
         }
         "spaces" => print(&skylight::managed_display_spaces()),
         "ax-windows" => {
@@ -47,6 +53,7 @@ fn main() {
                 println!("{name}");
             }
             println!("symbols: {:?}", space_ops::bridged_function_symbols());
+            println!("available: {}", space_ops::bridged_available());
         }
         "hotkeys" => {
             for n in 1..=16 {
@@ -258,7 +265,12 @@ fn main() {
         }
         "add-desktop" => {
             let before = skylight::displays();
-            let result = mission_control::add_desktops(None, 1);
+            let result = if args.get(1).map(String::as_str) == Some("bridged") {
+                let display = before[0].display.clone();
+                space_ops::create_desktop_bridged(&display, Duration::from_secs(2)).map(|_| ())
+            } else {
+                mission_control::add_desktops(None, 1)
+            };
             std::thread::sleep(Duration::from_millis(500));
             let after = skylight::displays();
             println!(
@@ -473,24 +485,27 @@ fn main() {
             let window: u32 = arg(
                 &args,
                 1,
-                "move <window-id> <space-id> <direct|compat|bridged|drag>",
+                "move <window-id> <space-id> <bridged|drag|direct|compat>",
             );
             let space: u64 = arg(
                 &args,
                 2,
-                "move <window-id> <space-id> <direct|compat|bridged|drag>",
+                "move <window-id> <space-id> <bridged|drag|direct|compat>",
             );
             let method = args.get(3).map(String::as_str).unwrap_or("bridged");
             let before = skylight::spaces_for_window(window);
             let result = match method {
                 "direct" => space_ops::move_window(window, space, MoveMethod::Direct),
                 "compat" => space_ops::move_window(window, space, MoveMethod::Compat),
-                "bridged" => space_ops::move_window(window, space, MoveMethod::Bridged),
-                "bridged-fallback" => {
-                    space_ops::move_window(window, space, MoveMethod::BridgedFallback)
-                }
-                "bridged-function" => {
-                    space_ops::move_window(window, space, MoveMethod::BridgedFunction)
+                "bridged" => {
+                    space_ops::move_windows_bridged(&[window], space, Duration::from_secs(1))
+                        .and_then(|pending| {
+                            if pending.is_empty() {
+                                Ok(())
+                            } else {
+                                Err("did not land within 1 s".into())
+                            }
+                        })
                 }
                 "drag" => {
                     let info = windows::all_window_info()

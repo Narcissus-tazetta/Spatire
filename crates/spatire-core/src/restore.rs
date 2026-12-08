@@ -18,6 +18,8 @@ use crate::sys::skylight::{self, DisplayEntry};
 use crate::sys::{apps, ax, boot, finder, mission_control, space_ops, windows};
 
 const FINDER: &str = "com.apple.finder";
+const BRIDGED_MISSING: &str =
+    "the system functions for moving windows and adding desktops without switching are missing";
 
 /// Desktop shortcuts exist for desktops 1 to 16 only.
 const MAX_SHORTCUT_DESKTOP: usize = 16;
@@ -30,6 +32,16 @@ const LAUNCH_QUIET: Duration = Duration::from_secs(1);
 const LAUNCH_WAIT: Duration = Duration::from_secs(15);
 /// How long an app may take to hide or show, and to draw its windows once shown.
 const HIDDEN_APP_WAIT: Duration = Duration::from_secs(1);
+/// How long a bridged move or desktop creation may take; measured at 50–180 ms on macOS 27.2.
+const BRIDGED_WAIT: Duration = Duration::from_secs(1);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Moved {
+    No,
+    Bridged,
+    /// By a title-bar drag or Mission Control.
+    Carried,
+}
 
 #[derive(Debug, Default, Clone)]
 pub struct RestoreOutcome {
@@ -144,11 +156,29 @@ fn add_missing_desktops(
         } else {
             None
         };
+        let mut created = 0;
+        let bridged = if space_ops::bridged_available() {
+            (0..missing)
+                .try_for_each(|_| {
+                    space_ops::create_desktop_bridged(&display.display, BRIDGED_WAIT)
+                        .map(|_| created += 1)
+                })
+                .err()
+        } else {
+            Some(BRIDGED_MISSING.to_owned())
+        };
+        outcome.created_desktops += created;
+        let Some(detail) = bridged else {
+            continue;
+        };
+        outcome
+            .problems
+            .push(Problem::DesktopsAddedInMissionControl { detail });
         let before = skylight::displays()
             .iter()
             .map(|d| d.spaces.len())
             .sum::<usize>();
-        let added = mission_control::add_desktops(display_id, missing);
+        let added = mission_control::add_desktops(display_id, missing - created as usize);
         let after = skylight::displays()
             .iter()
             .map(|d| d.spaces.len())
@@ -498,28 +528,100 @@ fn set_minimized(element: &AXUIElement, minimized: bool) -> Result<(), Reason> {
     })
 }
 
-fn place(window: &LiveWindow, saved: &WindowSnapshot) -> Result<(), Reason> {
-    let element = element_for(window)?;
+/// Sets the saved frame and minimized state. A window accessibility cannot reach on its desktop,
+/// or a minimized one there, is brought to the desktop on screen with a bridged move for this and
+/// sent back, so the screen does not switch.
+fn place(window: &LiveWindow, saved: &WindowSnapshot, minimized: bool) -> Result<(), Reason> {
+    let (element, away) = element_for_placing(window, minimized)?;
+    let placed = set_frame(&element, saved);
+    let Some(space) = away else {
+        return placed;
+    };
+    let sent_back = space_ops::move_windows_bridged(&[window.window_id], space, BRIDGED_WAIT)
+        .map_err(Reason::from)
+        .and_then(|left| {
+            left.is_empty().then_some(()).ok_or_else(|| {
+                Reason::from("the window was brought to the desktop on screen to be placed and did not go back")
+            })
+        });
+    placed.and(sent_back)
+}
+
+/// Like `element_for`, but reaches a window on another desktop by bringing it to the desktop on
+/// screen instead of switching to its desktop. Returns where to send it back.
+///
+/// Measured on macOS 27.2: bringing back a minimized window on another desktop through
+/// accessibility switches the screen to that desktop, so such a window is brought over too.
+fn element_for_placing(
+    window: &LiveWindow,
+    minimized: bool,
+) -> Result<(CFRetained<AXUIElement>, Option<u64>), Reason> {
+    let listed = || {
+        ax::windows(window.pid)
+            .into_iter()
+            .find(|w| w.window_id == Some(window.window_id))
+            .map(|w| w.element)
+    };
+    let space = skylight::spaces_for_window(window.window_id)
+        .first()
+        .copied();
+    let away = space.and_then(|space| {
+        let (display, _) = skylight::locate(space)?;
+        (display.current != space).then_some((space, display.current))
+    });
+    let reachable = || window.element.clone().or_else(listed);
+    if (away.is_none() || !minimized)
+        && let Some(element) = reachable()
+    {
+        return Ok((element, None));
+    }
+    let Some((space, current)) = away.filter(|_| space_ops::bridged_available()) else {
+        return element_for(window).map(|e| (e, None));
+    };
+    let left = space_ops::move_windows_bridged(&[window.window_id], current, BRIDGED_WAIT)
+        .map_err(Reason::from)?;
+    if !left.is_empty() {
+        return Err(Reason::from(
+            "the window did not come to the desktop on screen to be placed",
+        ));
+    }
+    if let Some(element) = reachable() {
+        return Ok((element, Some(space)));
+    }
+    // Leave it where it was rather than on the wrong desktop.
+    let unreachable = not_accessible(window);
+    match space_ops::move_windows_bridged(&[window.window_id], space, BRIDGED_WAIT) {
+        Ok(left) if left.is_empty() => Err(unreachable),
+        Ok(_) => Err(Reason::from(format!(
+            "{unreachable}; it was brought to the desktop on screen and did not go back"
+        ))),
+        Err(e) => Err(Reason::from(format!(
+            "{unreachable}; sending it back failed: {e}"
+        ))),
+    }
+}
+
+fn set_frame(element: &AXUIElement, saved: &WindowSnapshot) -> Result<(), Reason> {
     // A minimized window ignores frame changes until it is back.
-    set_minimized(&element, false)?;
+    set_minimized(element, false)?;
     let size = CGSize {
         width: saved.frame.width,
         height: saved.frame.height,
     };
     // Size, position, size: a window near a screen edge may refuse the position until it is
     // small enough, and the first size may be clamped by the old position.
-    ax::set_size(&element, size);
+    ax::set_size(element, size);
     ax::set_position(
-        &element,
+        element,
         CGPoint {
             x: saved.frame.x,
             y: saved.frame.y,
         },
     );
-    ax::set_size(&element, size);
-    let now = ax::frame(&element);
+    ax::set_size(element, size);
+    let now = ax::frame(element);
     // Put back the saved minimized state whatever the frame turned out to be.
-    set_minimized(&element, saved.minimized)?;
+    set_minimized(element, saved.minimized)?;
     let now = now.ok_or(Reason::NoFrame)?;
     let now = Rect {
         x: now.origin.x,
@@ -556,10 +658,9 @@ fn finder_folders(outcome: &mut RestoreOutcome) -> Option<Vec<(u32, Option<Strin
     }
 }
 
-/// Opens a Finder window on `path` on desktop `target` and returns it once accessibility
-/// can act on it.
-fn reopen_finder_window(path: &str, app_name: &str, target: u64) -> Result<LiveWindow, Reason> {
-    go_to(target)?;
+/// Opens a Finder window on `path` on the desktop on screen and returns it once accessibility
+/// can act on it; the move step carries it to its desktop.
+fn reopen_finder_window(path: &str, app_name: &str) -> Result<LiveWindow, Reason> {
     let id = finder::open_window(path)?;
     // Measured: listed by the window server and accessibility within about 0.3 s.
     let started = Instant::now();
@@ -587,7 +688,7 @@ fn reopen_finder_window(path: &str, app_name: &str, target: u64) -> Result<LiveW
                     height: frame.size.height,
                 },
                 minimized: false,
-                // Measured to be the desktop on screen; if not, the move step carries it.
+                // Measured to be the desktop on screen.
                 spaces: skylight::spaces_for_window(id),
                 element: Some(w.element),
             });
@@ -817,7 +918,7 @@ pub fn restore(
             ));
             continue;
         }
-        match reopen_finder_window(path, &saved.app_name, target) {
+        match reopen_finder_window(path, &saved.app_name) {
             Ok(window) => {
                 outcome.reopened_windows += 1;
                 reopened.push((saved, target, window));
@@ -837,7 +938,9 @@ pub fn restore(
         .map(|(_, _, w)| (w.pid, w.app_name.clone()))
         .collect();
 
-    let mut moved = vec![false; pairs.len()];
+    // How each window reached its desktop: a bridged move keeps the frame and minimizing, the
+    // fallbacks do not.
+    let mut moved = vec![Moved::No; pairs.len()];
     let mut stuck = vec![false; pairs.len()];
     // A window made full screen since the save was put there on purpose; carrying it out would
     // fail (measured on macOS 27.2: Mission Control shows no thumbnail and its title bar is hidden)
@@ -856,25 +959,77 @@ pub fn restore(
             });
         }
     }
-    let mut to_move: Vec<usize> = (0..pairs.len())
+    let to_move: Vec<usize> = (0..pairs.len())
         .filter(|&i| !stuck[i] && pairs[i].2.spaces != [pairs[i].1])
         .collect();
-    // Windows from the same desktop are carried in one visit to it.
-    to_move.sort_by_key(|&i| pairs[i].2.spaces.first().copied());
-    for i in to_move {
-        let (saved, target, window) = &pairs[i];
-        if dry_run {
+    if dry_run {
+        for &i in &to_move {
+            let (saved, target, _) = &pairs[i];
             outcome.planned.push(format!(
                 "move {} to desktop {}",
                 label(saved),
                 skylight::desktop_number(*target).map_or("?".into(), |n| n.to_string())
             ));
+        }
+    }
+    let mut fallback: Vec<(usize, String)> = Vec::new();
+    if !dry_run {
+        let bridged = space_ops::bridged_available();
+        let mut by_target: Vec<(u64, Vec<usize>)> = Vec::new();
+        for &i in &to_move {
+            let target = pairs[i].1;
+            match by_target.iter_mut().find(|(t, _)| *t == target) {
+                Some((_, group)) => group.push(i),
+                None => by_target.push((target, vec![i])),
+            }
+        }
+        for (target, group) in by_target {
+            let ids: Vec<u32> = group.iter().map(|&i| pairs[i].2.window_id).collect();
+            let pending = if bridged {
+                space_ops::move_windows_bridged(&ids, target, BRIDGED_WAIT)
+            } else {
+                Err(BRIDGED_MISSING.to_owned())
+            };
+            for i in group {
+                match &pending {
+                    Ok(left) if !left.contains(&pairs[i].2.window_id) => {
+                        outcome.moved_windows += 1;
+                        moved[i] = Moved::Bridged;
+                    }
+                    Ok(_) => fallback.push((
+                        i,
+                        format!(
+                            "the window did not arrive within {} s",
+                            BRIDGED_WAIT.as_secs()
+                        ),
+                    )),
+                    Err(detail) => fallback.push((i, detail.clone())),
+                }
+            }
+        }
+    }
+    // Windows from the same desktop are carried in one visit to it.
+    fallback.sort_by_key(|(i, _)| pairs[*i].2.spaces.first().copied());
+    for (i, detail) in fallback {
+        let (saved, target, window) = &pairs[i];
+        // A bridged move that timed out may still have landed meanwhile.
+        let now = LiveWindow {
+            spaces: skylight::spaces_for_window(window.window_id),
+            ..(*window).clone()
+        };
+        if now.spaces == [*target] {
+            outcome.moved_windows += 1;
+            moved[i] = Moved::Bridged;
             continue;
         }
-        match move_window(window, *target) {
+        outcome.problems.push(Problem::MovedBySwitching {
+            window: label(saved),
+            detail,
+        });
+        match move_window(&now, *target) {
             Ok(()) => {
                 outcome.moved_windows += 1;
-                moved[i] = true;
+                moved[i] = Moved::Carried;
             }
             Err(e) => {
                 stuck[i] = true;
@@ -896,12 +1051,12 @@ pub fn restore(
         if stuck[i] {
             continue;
         }
-        // Moving brings a minimized window back, and a title-bar drag leaves the window wherever
-        // the drag let go; a thumbnail drag keeps the frame.
-        let (frame, minimized) = if moved[i] {
-            (current_frame(window.window_id), false)
-        } else {
-            (Some(window.frame), window.minimized)
+        // Carrying brings a minimized window back, and a title-bar drag leaves the window wherever
+        // the drag let go; a thumbnail drag and a bridged move keep the frame, and a bridged move
+        // keeps the window minimized.
+        let (frame, minimized) = match moved[i] {
+            Moved::Carried => (current_frame(window.window_id), false),
+            Moved::No | Moved::Bridged => (Some(window.frame), window.minimized),
         };
         let in_place =
             minimized == saved.minimized && frame.is_some_and(|f| f.distance(&saved.frame) <= 1.0);
@@ -912,7 +1067,7 @@ pub fn restore(
             outcome.planned.push(format!("place {}", label(saved)));
             continue;
         }
-        match place(window, saved) {
+        match place(window, saved, minimized) {
             Ok(()) => outcome.placed_windows += 1,
             Err(e) => outcome.problems.push(Problem::CouldNotPlace {
                 window: label(saved),

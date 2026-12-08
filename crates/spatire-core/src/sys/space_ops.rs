@@ -1,6 +1,8 @@
-//! Writes to the Spaces state: switching the visible Space and moving windows between Spaces.
-//! Each method is kept separate so Phase 1 can measure which ones still work.
+//! Writes to the Spaces state: switching the visible Space, moving windows between Spaces and
+//! adding desktops.
 
+use std::ffi::CStr;
+use std::sync::OnceLock;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -12,7 +14,7 @@ use objc2_core_graphics::{
     CGError, CGEvent, CGEventFlags, CGEventTapLocation, CGEventType, CGMouseButton,
     CGWarpMouseCursorPosition,
 };
-use objc2_foundation::{NSArray, NSNumber};
+use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString};
 
 use super::cf;
 use super::private::{SpaceId, private};
@@ -122,9 +124,6 @@ pub fn switch_with_hot_key(desktop_number: usize) -> Result<(), String> {
 pub enum MoveMethod {
     Direct,
     Compat,
-    Bridged,
-    BridgedFallback,
-    BridgedFunction,
 }
 
 /// Waits until the window server reports `window` on `space`.
@@ -141,6 +140,7 @@ pub fn wait_until_on_space(window: u32, space: SpaceId, timeout: Duration) -> bo
     }
 }
 
+/// Phase 1 methods kept for the CLI's measurements; neither moves another app's window on 27.2.
 pub fn move_window(window: u32, space: SpaceId, method: MoveMethod) -> Result<(), String> {
     let p = private();
     let cid = p.connection();
@@ -168,96 +168,174 @@ pub fn move_window(window: u32, space: SpaceId, method: MoveMethod) -> Result<()
                 set_compat(cid, space, 0);
             }
         }
-        MoveMethod::Bridged => move_with_bridged_operation(window, space, BridgedInvoke::Delegate)?,
-        MoveMethod::BridgedFallback => {
-            move_with_bridged_operation(window, space, BridgedInvoke::Fallback)?
-        }
-        MoveMethod::BridgedFunction => {
-            move_with_bridged_operation(window, space, BridgedInvoke::Function)?
-        }
     }
     Ok(())
 }
 
-pub const BRIDGED_CLASS: &std::ffi::CStr = c"SLSBridgedMoveWindowsToManagedSpaceOperation";
-
-/// Instance method names of the bridged operation class and its superclasses, for diagnosis
-/// when Apple changes the class.
-pub fn bridged_operation_methods() -> Vec<String> {
-    let mut names = Vec::new();
-    let mut class = AnyClass::get(BRIDGED_CLASS);
-    while let Some(cls) = class.filter(|c| c.name() != c"NSObject") {
-        for method in cls.instance_methods().iter() {
-            names.push(format!(
-                "{}::{}",
-                cls.name().to_string_lossy(),
-                method.name().name().to_string_lossy()
-            ));
-        }
-        class = cls.superclass();
-    }
-    names
-}
-
-/// The window-management path macOS 26.4+ uses internally (reported to work with SIP enabled by
-/// spacemove and Hammerspoon PR #3889). Asynchronous: callers verify with `wait_until_on_space`.
-#[derive(Debug, Clone, Copy)]
-enum BridgedInvoke {
-    /// `-[SLSAsynchronousBridgedWindowManagementOperation performWithWMBridgeDelegate]` (spacemove).
-    Delegate,
-    /// `-invokeFallback`, the path the class itself offers when no bridge delegate is present.
-    Fallback,
-    /// The file-static `SLSPerformAsynchronousBridgedWindowManagementOperation` (Hammerspoon #3889).
-    Function,
-}
-
+pub const BRIDGED_MOVE_WINDOWS: &CStr = c"SLSBridgedMoveWindowsToManagedSpaceOperation";
+pub const BRIDGED_CREATE_SPACE: &CStr = c"SLSBridgedSpaceCreateOperation";
+pub const BRIDGED_MOVE_SPACE: &CStr = c"SLSBridgedMoveManagedSpaceToDisplayIndexOperation";
 const BRIDGED_FUNCTION: &str = "SLSPerformAsynchronousBridgedWindowManagementOperation";
+
+type PerformBridged = unsafe extern "C" fn(*const AnyObject) -> isize;
+
+/// The file-static entry point that performs an asynchronous bridged operation, found in
+/// SkyLight's symbol table (dlsym cannot see it). Looked up once: the walk reads the whole table.
+fn perform_bridged() -> Option<PerformBridged> {
+    static FUNCTION: OnceLock<Option<usize>> = OnceLock::new();
+    let address = (*FUNCTION.get_or_init(|| {
+        bridged_function_symbols()
+            .into_iter()
+            .next()
+            .map(|(_, address)| address)
+    }))?;
+    // SAFETY: the symbol is `f(SLSAsynchronousBridgedWindowManagementOperation *)` per its
+    // mangled C++ name.
+    Some(unsafe { std::mem::transmute::<usize, PerformBridged>(address) })
+}
 
 pub fn bridged_function_symbols() -> Vec<(String, usize)> {
     super::macho::find_symbols("/SkyLight", BRIDGED_FUNCTION)
 }
 
-fn move_with_bridged_operation(
-    window: u32,
-    space: SpaceId,
-    invoke: BridgedInvoke,
-) -> Result<(), String> {
-    let cls = AnyClass::get(BRIDGED_CLASS)
-        .ok_or("SLSBridgedMoveWindowsToManagedSpaceOperation is missing")?;
-    if cls
-        .instance_method(sel!(initWithWindows:spaceID:))
-        .is_none()
-    {
-        return Err("bridged operation lacks initWithWindows:spaceID:".into());
-    }
-    let windows = NSArray::from_retained_slice(&[NSNumber::new_u32(window)]);
-    let op: Allocated<AnyObject> = unsafe { msg_send![cls, alloc] };
-    let op: Option<Retained<AnyObject>> =
-        unsafe { msg_send![op, initWithWindows: &*windows, spaceID: space] };
-    let op = op.ok_or("initWithWindows:spaceID: returned nil")?;
-    match invoke {
-        BridgedInvoke::Delegate => {
-            let _: () = unsafe { msg_send![&*op, performWithWMBridgeDelegate] };
-        }
-        BridgedInvoke::Fallback => {
-            let _: () = unsafe { msg_send![&*op, invokeFallback] };
-        }
-        BridgedInvoke::Function => {
-            let (_, address) = bridged_function_symbols()
-                .into_iter()
-                .next()
-                .ok_or("SLSPerformAsynchronousBridgedWindowManagementOperation not in SkyLight's symbol table")?;
-            // SAFETY: the symbol is `int64_t f(SLSAsynchronousBridgedWindowManagementOperation *)`
-            // per its mangled C++ name.
-            let f: unsafe extern "C" fn(*const AnyObject) -> i64 =
-                unsafe { std::mem::transmute(address) };
-            let status = unsafe { f(&*op) };
-            if status != 0 {
-                return Err(format!("{BRIDGED_FUNCTION} returned {status}"));
+/// Whether every class, method and function the bridged moves and desktop creation use exists.
+pub fn bridged_available() -> bool {
+    let has = |class: &CStr, selector| {
+        AnyClass::get(class).is_some_and(|c| c.instance_method(selector).is_some())
+    };
+    perform_bridged().is_some()
+        && has(BRIDGED_MOVE_WINDOWS, sel!(initWithWindows:spaceID:))
+        && has(BRIDGED_CREATE_SPACE, sel!(initWithOptions:values:))
+        && has(
+            BRIDGED_MOVE_SPACE,
+            sel!(initWithSpaceID:displayIdentifier:index:),
+        )
+}
+
+/// Instance method names of the bridged operation classes and their superclasses, for diagnosis
+/// when Apple changes them.
+pub fn bridged_operation_methods() -> Vec<String> {
+    let mut names = Vec::new();
+    for class in [
+        BRIDGED_MOVE_WINDOWS,
+        BRIDGED_CREATE_SPACE,
+        BRIDGED_MOVE_SPACE,
+    ] {
+        let mut class = AnyClass::get(class);
+        while let Some(cls) = class.filter(|c| c.name() != c"NSObject") {
+            for method in cls.instance_methods().iter() {
+                names.push(format!(
+                    "{}::{}",
+                    cls.name().to_string_lossy(),
+                    method.name().name().to_string_lossy()
+                ));
             }
+            class = cls.superclass();
         }
     }
-    Ok(())
+    names
+}
+
+/// Carries `windows` to `space` with the window server's bridged window-management operation:
+/// no pointer, no shortcut, and the screen does not switch. Waits up to `timeout` for each to
+/// land and returns the ones that did not.
+///
+/// Measured on macOS 27.2 with SIP enabled: windows of other apps, minimized ones (they stay
+/// minimized) and a hidden app's (it stays hidden) land in 50–180 ms with their frames kept.
+/// Releasing the operation before the windows land cancels it, so it is released only once they
+/// have; one still pending at the timeout is kept for the rest of the process. The entry point
+/// returns no status (the value is nonzero on success), so landing is the only check.
+pub fn move_windows_bridged(
+    windows: &[u32],
+    space: SpaceId,
+    timeout: Duration,
+) -> Result<Vec<u32>, String> {
+    let perform =
+        perform_bridged().ok_or(format!("{BRIDGED_FUNCTION} not in SkyLight's symbol table"))?;
+    let class = AnyClass::get(BRIDGED_MOVE_WINDOWS)
+        .ok_or("SLSBridgedMoveWindowsToManagedSpaceOperation is missing")?;
+    let numbers: Vec<Retained<NSNumber>> = windows.iter().map(|w| NSNumber::new_u32(*w)).collect();
+    let list = NSArray::from_retained_slice(&numbers);
+    let op: Allocated<AnyObject> = unsafe { msg_send![class, alloc] };
+    let op: Option<Retained<AnyObject>> =
+        unsafe { msg_send![op, initWithWindows: &*list, spaceID: space] };
+    let op = op.ok_or("initWithWindows:spaceID: returned nil")?;
+    unsafe { perform(&*op) };
+    let started = Instant::now();
+    loop {
+        let pending: Vec<u32> = windows
+            .iter()
+            .copied()
+            .filter(|w| skylight::spaces_for_window(*w) != [space])
+            .collect();
+        if pending.is_empty() {
+            return Ok(pending);
+        }
+        if started.elapsed() >= timeout {
+            std::mem::forget(op);
+            return Ok(pending);
+        }
+        sleep(Duration::from_millis(10));
+    }
+}
+
+/// Adds a desktop through the bridged operation and returns its id; it goes to the end of a
+/// display's row without the screen switching or Mission Control opening (measured on one
+/// display, macOS 27.2). On several displays the display it lands on is not measured, so it is
+/// moved to the end of `display` when it lands elsewhere.
+pub fn create_desktop_bridged(display: &str, timeout: Duration) -> Result<SpaceId, String> {
+    let class =
+        AnyClass::get(BRIDGED_CREATE_SPACE).ok_or("SLSBridgedSpaceCreateOperation is missing")?;
+    let values = NSDictionary::<AnyObject, AnyObject>::new();
+    let op: Allocated<AnyObject> = unsafe { msg_send![class, alloc] };
+    let op: Option<Retained<AnyObject>> =
+        unsafe { msg_send![op, initWithOptions: 0u32, values: &*values] };
+    let op = op.ok_or("initWithOptions:values: returned nil")?;
+    // Synchronous: the result carries the new desktop's id.
+    let result: Option<Retained<AnyObject>> =
+        unsafe { msg_send![&*op, performWithWMBridgeDelegate] };
+    let result = result.ok_or("the bridged desktop creation returned no result")?;
+    let space: SpaceId = unsafe { msg_send![&*result, spaceID] };
+    if space == 0 {
+        return Err("the bridged desktop creation returned no desktop".into());
+    }
+    let on = |want: &str| skylight::locate(space).is_some_and(|(d, _)| d.display == want);
+    let started = Instant::now();
+    while skylight::locate(space).is_none() {
+        if started.elapsed() >= timeout {
+            return Err(format!("desktop {space} was created but never listed"));
+        }
+        sleep(Duration::from_millis(20));
+    }
+    if on(display) {
+        return Ok(space);
+    }
+    let index = skylight::displays()
+        .iter()
+        .find(|d| d.display == display)
+        .map(|d| d.spaces.len())
+        .ok_or("the target display is not connected")?;
+    let class = AnyClass::get(BRIDGED_MOVE_SPACE)
+        .ok_or("SLSBridgedMoveManagedSpaceToDisplayIndexOperation is missing")?;
+    let identifier = NSString::from_str(display);
+    let op: Allocated<AnyObject> = unsafe { msg_send![class, alloc] };
+    let op: Option<Retained<AnyObject>> = unsafe {
+        msg_send![op, initWithSpaceID: space, displayIdentifier: &*identifier, index: index as u32]
+    };
+    let op = op.ok_or("initWithSpaceID:displayIdentifier:index: returned nil")?;
+    // Asynchronous, like the window move: kept until the desktop arrives.
+    let _: () = unsafe { msg_send![&*op, performWithWMBridgeDelegate] };
+    let started = Instant::now();
+    while !on(display) {
+        if started.elapsed() >= timeout {
+            std::mem::forget(op);
+            return Err(format!(
+                "desktop {space} was created on another display and did not move to the target"
+            ));
+        }
+        sleep(Duration::from_millis(20));
+    }
+    Ok(space)
 }
 
 /// Where the pointer is, in global top-left points; None when no event could be made to ask.

@@ -19,11 +19,14 @@ Every probe is a subcommand of the `spatire` CLI (`crates/spatire-cli`). The imp
 | Switch the visible Space | "Switch to Desktop N" symbolic hot key, posted with `CGEventPost` | Works. The shortcuts are off on this Mac; enabling one for the key press and turning it off again works and leaves the setting as it was. |
 | Move another app's window to another Space | `SLSMoveWindowsToManagedSpace` | Does not work (returns, window stays). |
 | | Compat id (`SLSSpaceSetCompatID` + `SLSSetWindowListWorkspace`, tag 0x79616265) | Does not work. |
-| | `SLSBridgedMoveWindowsToManagedSpaceOperation` with `performWithWMBridgeDelegate`, `invokeFallback`, or the file-static `SLSPerformAsynchronousBridgedWindowManagementOperation` | Does not work in any of the three forms. |
+| | `SLSBridgedMoveWindowsToManagedSpaceOperation`, performed by the file-static `SLSPerformAsynchronousBridgedWindowManagementOperation` and kept alive until the window lands | **Works** (measured 2026-12-08). No pointer, no shortcut, and the screen does not switch. See below. |
+| | The same operation released right after the call, or performed with `performWithWMBridgeDelegate` or `invokeFallback` and released | Does not work: the window stays. |
 | | Hold the title bar with synthesized mouse events and press the desktop hot key | Works, but not for every app (see below). |
 | | Drag the window's thumbnail in Mission Control onto a desktop of the Spaces bar, with synthesized mouse events | **Works.** The window keeps its frame. |
 | | Minimize, switch desktops, unminimize | Does not work: the window comes back on its own desktop. |
-| Create a desktop | Mission Control's "add desktop" button, pressed through AX | **Works.** |
+| Create a desktop | `SLSBridgedSpaceCreateOperation` (`initWithOptions:0 values:@{}`, `performWithWMBridgeDelegate`) | **Works.** The desktop goes to the end of the row; the screen does not switch and Mission Control does not open. |
+| | Mission Control's "add desktop" button, pressed through AX | **Works.** |
+| Reorder desktops | `SLSBridgedMoveManagedSpaceToDisplayIndexOperation` (`initWithSpaceID:displayIdentifier:index:`, `performWithWMBridgeDelegate`, kept alive) | Works: an empty desktop moved to index 5 and back. Not used. |
 | Remove a desktop | Mission Control's `AXRemoveDesktop` action | Present; not exercised. |
 | Finder window folder and bounds | Accessibility | Not available (`AXDocument` has no value; the title-bar proxy has no URL). |
 | | Apple Events (`NSAppleScript`) | Works, including Finder windows on other Spaces. Finder's `id` of a window equals its CGWindowID. |
@@ -36,6 +39,28 @@ Every probe is a subcommand of the `spatire` CLI (`crates/spatire-cli`). The imp
 | Add a 17th desktop on one display | Mission Control's "add desktop" button | Not possible: the button disappears once a display has 16 desktops. |
 
 ## What the working methods need
+
+**Moving a window with the bridged operation.** Measured on 27.2.1 with SIP enabled, 2026-12-08:
+
+- Allocate `SLSBridgedMoveWindowsToManagedSpaceOperation`, `initWithWindows:` an `NSArray` of
+  `NSNumber` (window ids as `UInt32`) `spaceID:` the target, and pass it to
+  `SLSPerformAsynchronousBridgedWindowManagementOperation`, found in SkyLight's symbol table
+  (`dlsym` cannot see it). The function returns no status: its value is nonzero on success.
+- The operation is asynchronous and must outlive the move: released right after the call, the
+  window never moves. Released once `SLSCopySpacesForWindows` lists the window on the target, the
+  window stays there.
+- Windows of TextEdit, Finder and Discord (Electron) landed in 50–180 ms with their frames kept,
+  several in one operation as well as one at a time. A minimized window stays minimized and a
+  hidden app's window stays hidden; brought back, each shows on the target desktop. The desktop
+  on screen never changed.
+- A window the app has not numbered for remote tokens (see below) can be brought to the desktop on
+  screen the same way, where `AXWindows` lists it; its frame is set there and it is sent back.
+
+**Creating a desktop with the bridged operation.** `SLSBridgedSpaceCreateOperation` is
+synchronous: `performWithWMBridgeDelegate` returns a result whose `spaceID` is the new desktop,
+already at the end of the display's row. Only one display was available; on several, the
+display it lands on is not measured, and the restore moves it with
+`SLSBridgedMoveManagedSpaceToDisplayIndexOperation` when it lands elsewhere.
 
 **Moving a window by its title bar.** The window must be on the Space that is on screen, so the restore first
 switches to the window's Space. Then:
@@ -94,7 +119,10 @@ lands on the first desktop, not on the one it came from, and that desktop comes 
 The thumbnail drag needs no accessibility element for the window. It needs the Accessibility
 permission for the synthesized events and the Spaces bar, and it moves the pointer.
 
-**Which method goes first.** Measured with three TextEdit windows and a Finder window carried from
+**Which method goes first.** The bridged operation goes first for every window. The two drags
+below are the fallback for windows it does not land within 1 s, and for a system without it.
+
+Between the drags, measured with three TextEdit windows and a Finder window carried from
 one desktop to three others and back: the title-bar drag took 1.5–2.2 s a window, whatever the
 distance, and the Mission Control drag 3.1–4.4 s (more when the windows come from different
 desktops, since each needs its desktop shown and Mission Control opened again). Both moved every
@@ -180,9 +208,10 @@ accessibility reports are kept regardless, as before. Without the functions ever
 
 ## Hypotheses measured and rejected
 
-- "The bridged operation works with SIP enabled." It was reported on 26.4–26.7. On 27.2.1 all
-  three ways of performing it leave the window in place, in line with Hammerspoon issue #3903 on
-  27.0.1.
+- "The bridged operation does not work on 27.2.1." First concluded from three tries that all left
+  the window in place. Two mistakes made it look so: the operation was released right after the
+  call, and the function's nonzero return value was taken for an error, so the move was not
+  waited for. Kept alive until the window lands, it works.
 - "Mission Control is invisible to AX on 26+." SpaceNamer reported this. On 27.2.1 the Dock's tree
   indeed lacks it, but WindowManager exposes the full tree.
 - "Electron windows start dragging 26–30 points late, so the hot key comes too early." Waiting
