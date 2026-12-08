@@ -132,6 +132,13 @@ extension Problem {
                         "Desktops could not be added without opening Mission Control, so Mission Control added them."
                 ),
                 detail)
+        case .desktopsNotReordered(let display, let detail):
+            withDetail(
+                String(
+                    localized:
+                        "The desktops of display \(number(display)) could not be put in their saved order, so they were left in their current order."
+                ),
+                detail)
         }
     }
 }

@@ -285,6 +285,31 @@ fn main() {
                     .collect::<Vec<_>>()
             );
         }
+        "reorder-desktop" => {
+            let usage = "reorder-desktop <space-id> <index>";
+            let space: u64 = arg(&args, 1, usage);
+            let index: usize = arg(&args, 2, usage);
+            let (display, _) = skylight::locate(space).expect("no such Space");
+            let started = std::time::Instant::now();
+            let result = space_ops::move_desktop_bridged(
+                space,
+                &display.display,
+                index,
+                Duration::from_secs(1),
+            );
+            println!(
+                "result={result:?} in {:?}, spaces now {:?}, current {}",
+                started.elapsed(),
+                skylight::locate(space).map(|(d, _)| d
+                    .spaces
+                    .iter()
+                    .map(|s| (s.id, s.kind))
+                    .collect::<Vec<_>>()),
+                skylight::locate(space)
+                    .map(|(d, _)| d.current)
+                    .unwrap_or_default(),
+            );
+        }
         "set-minimized" => {
             let usage = "set-minimized <pid> <window-id> <true|false>";
             let pid: i32 = arg(&args, 1, usage);
@@ -714,8 +739,9 @@ fn main() {
             ) {
                 Ok(r) => {
                     println!(
-                        "created {} desktop(s), launched {} app(s), reopened {} Finder window(s), moved {} window(s), placed {} window(s)",
+                        "created {} desktop(s), reordered {} desktop(s), launched {} app(s), reopened {} Finder window(s), moved {} window(s), placed {} window(s)",
                         r.created_desktops,
+                        r.reordered_desktops,
                         r.launched_apps,
                         r.reopened_windows,
                         r.moved_windows,

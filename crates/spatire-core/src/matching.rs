@@ -200,6 +200,69 @@ pub fn match_windows(
     result
 }
 
+/// One step of putting desktops in order: move `space` so it ends up at `index` among the
+/// display's Spaces (fullscreen ones included).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DesktopMove {
+    pub space: u64,
+    pub index: usize,
+}
+
+/// The moves that put a display's desktops in their saved order. `saved_order` is the live
+/// desktop standing in for each saved desktop, in saved order; they go first, and desktops added
+/// since the save follow in their current order. Fullscreen and system Spaces keep their slots and
+/// are never moved themselves: only desktops are, since moving one shifts its neighbours.
+pub fn desktop_moves(live: &[LiveSpace], saved_order: &[u64]) -> Vec<DesktopMove> {
+    let is_desktop = |id: u64| {
+        live.iter()
+            .any(|s| s.id == id && s.kind == SpaceKind::Desktop)
+    };
+    let mut desktops: Vec<u64> = Vec::new();
+    for &id in saved_order {
+        if is_desktop(id) && !desktops.contains(&id) {
+            desktops.push(id);
+        }
+    }
+    for s in live {
+        if s.kind == SpaceKind::Desktop && !desktops.contains(&s.id) {
+            desktops.push(s.id);
+        }
+    }
+    let mut desktops = desktops.into_iter();
+    let desired: Vec<u64> = live
+        .iter()
+        .map(|s| match s.kind {
+            SpaceKind::Desktop => desktops.next().expect("one desktop per desktop slot"),
+            _ => s.id,
+        })
+        .collect();
+
+    let mut current: Vec<u64> = live.iter().map(|s| s.id).collect();
+    let mut moves = Vec::new();
+    let mut i = 0;
+    while i < current.len() {
+        if current[i] == desired[i] {
+            i += 1;
+            continue;
+        }
+        let at = |id: u64, list: &[u64]| list.iter().position(|s| *s == id).expect("listed");
+        if is_desktop(desired[i]) {
+            let from = at(desired[i], &current);
+            let space = current.remove(from);
+            current.insert(i, space);
+            moves.push(DesktopMove { space, index: i });
+        } else {
+            // Fixed Spaces keep their relative order, so the one wanted here is the first fixed
+            // Space from `i` on and `current[i]` is a desktop: step it over that Space.
+            let index = at(desired[i], &current);
+            let space = current.remove(i);
+            current.insert(index, space);
+            moves.push(DesktopMove { space, index });
+        }
+    }
+    moves
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -562,5 +625,59 @@ mod tests {
             match_windows(&saved.iter().collect::<Vec<_>>(), &live, true),
             vec![Some(0), Some(1)]
         );
+    }
+    fn after_moves(live: &[LiveSpace], moves: &[DesktopMove]) -> Vec<u64> {
+        let mut order: Vec<u64> = live.iter().map(|s| s.id).collect();
+        for m in moves {
+            let from = order.iter().position(|s| *s == m.space).unwrap();
+            let space = order.remove(from);
+            order.insert(m.index, space);
+        }
+        order
+    }
+
+    fn row(spaces: &[(u64, SpaceKind)]) -> Vec<LiveSpace> {
+        spaces
+            .iter()
+            .map(|(id, kind)| live(*id, "", *kind))
+            .collect()
+    }
+
+    use SpaceKind::{Desktop as D, Fullscreen as F};
+
+    #[test]
+    fn desktops_in_saved_order_need_no_moves() {
+        let live = row(&[(1, D), (2, D), (3, D)]);
+        assert!(desktop_moves(&live, &[1, 2, 3]).is_empty());
+    }
+
+    #[test]
+    fn saved_desktops_go_first_and_added_ones_keep_their_order_behind() {
+        let live = row(&[(4, D), (1, D), (5, D), (3, D), (2, D)]);
+        let moves = desktop_moves(&live, &[1, 2, 3]);
+        assert_eq!(after_moves(&live, &moves), [1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn fullscreen_spaces_keep_their_slots_and_are_never_moved() {
+        let live = row(&[(3, D), (9, F), (1, D), (8, F), (2, D), (4, D)]);
+        let moves = desktop_moves(&live, &[1, 2, 3]);
+        assert_eq!(after_moves(&live, &moves), [1, 9, 2, 8, 3, 4]);
+        assert!(moves.iter().all(|m| m.space != 9 && m.space != 8));
+    }
+
+    #[test]
+    fn a_desktop_steps_over_a_fullscreen_space_wanted_before_it() {
+        let live = row(&[(1, D), (9, F), (2, D)]);
+        let moves = desktop_moves(&live, &[2, 1]);
+        assert_eq!(after_moves(&live, &moves), [2, 9, 1]);
+        assert!(moves.iter().all(|m| m.space != 9));
+    }
+
+    #[test]
+    fn saved_desktops_not_on_the_display_are_skipped() {
+        let live = row(&[(2, D), (1, D)]);
+        let moves = desktop_moves(&live, &[7, 1, 9]);
+        assert_eq!(after_moves(&live, &moves), [1, 2]);
     }
 }
